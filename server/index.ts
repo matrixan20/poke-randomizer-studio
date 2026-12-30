@@ -49,10 +49,11 @@ interface JobRecord {
 const jobs = new Map<string, JobRecord>();
 const patchUploads = new Map<string, { romPath: string; romName: string; createdAt: number }>();
 
-// Real-time SoulLink / Dualocke / TriSoulLink Co-op Rooms (SSE — zero extra dependencies)
+// Real-time SoulLink / Dualocke / TriSoulLink / 2v2 Co-op Rooms (SSE — zero extra dependencies)
 interface CoopRoom {
   code: string;
   run: SoulLinkRun;
+  settingsCode: string; // Shared PRS2-... rules code for all players!
   combatAlert: CoopCombatAlert | null;
   clients: Set<http.ServerResponse>;
   updatedAt: number;
@@ -78,6 +79,7 @@ function broadcastCoopRoom(room: CoopRoom): void {
   const payload = `data: ${JSON.stringify({
     code: room.code,
     run: room.run,
+    settingsCode: room.settingsCode,
     combatAlert: room.combatAlert,
     onlineCount: room.clients.size,
     updatedAt: room.updatedAt,
@@ -512,20 +514,34 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // 5.5 Real-Time SoulLink / Dualocke / TriSoulLink Co-op Rooms (SSE)
+    // 5.5 Real-Time SoulLink / Dualocke / TriSoulLink / 2v2 Co-op Rooms (SSE)
     if (pathname === '/api/coop/rooms' && req.method === 'POST') {
-      const body = await readJsonBody<{ run: SoulLinkRun }>(req);
+      const body = await readJsonBody<{ run: SoulLinkRun; settingsCode?: string }>(req);
       if (!body?.run) return sendJson(res, 400, { error: 'Falta el objeto run para crear la sala.' });
       const code = `SL-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
       const room: CoopRoom = {
         code,
         run: body.run,
+        settingsCode: body.settingsCode || '',
         combatAlert: null,
         clients: new Set(),
         updatedAt: Date.now(),
       };
       coopRooms.set(code, room);
-      return sendJson(res, 200, { code, run: room.run, combatAlert: null });
+      return sendJson(res, 200, { code, run: room.run, settingsCode: room.settingsCode, combatAlert: null });
+    }
+
+    if (pathname.startsWith('/api/coop/') && req.method === 'GET' && !pathname.endsWith('/stream')) {
+      const code = pathname.split('/')[3]?.toUpperCase();
+      const room = coopRooms.get(code || '');
+      if (!room) return sendJson(res, 404, { error: `Sala ${code} no encontrada.` });
+      return sendJson(res, 200, {
+        code: room.code,
+        run: room.run,
+        settingsCode: room.settingsCode,
+        combatAlert: room.combatAlert,
+        onlineCount: room.clients.size,
+      });
     }
 
     if (pathname.startsWith('/api/coop/') && req.method === 'GET' && pathname.endsWith('/stream')) {

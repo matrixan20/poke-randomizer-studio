@@ -37,6 +37,7 @@ import {
 import { LevelCapsTab } from './components/LevelCapsTab';
 import { LockeTrackerTab } from './components/LockeTrackerTab';
 import { PatcherTab } from './components/PatcherTab';
+import { PokeInfoTab } from './components/PokeInfoTab';
 import { ShowdownTab } from './components/ShowdownTab';
 import { randomizePlatinumOffline } from './core/platinum/randomizer';
 import { generateRandomSeed } from './core/platinum/rng';
@@ -53,7 +54,7 @@ import {
   encodeUniversalCode,
 } from './core/universal/settings';
 
-type MainTab = 'randomizer' | 'caps' | 'tracker' | 'showdown' | 'patcher';
+type MainTab = 'randomizer' | 'caps' | 'tracker' | 'pokeinfo' | 'showdown' | 'patcher';
 
 interface ServerStatus {
   online: boolean;
@@ -84,6 +85,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<MainTab>('randomizer');
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
   const [showdownTeamFromTracker, setShowdownTeamFromTracker] = useState<ShowdownMon[] | null>(null);
+  const [joinedRoomBanner, setJoinedRoomBanner] = useState<string | null>(null);
+  const [urlRoomInfo, setUrlRoomInfo] = useState<{ code: string; player: string }>({ code: '', player: '' });
 
   const [romFile, setRomFile] = useState<File | null>(null);
   const [detected, setDetected] = useState<DetectedRom | null>(null);
@@ -105,13 +108,55 @@ export default function App() {
   const [codeFeedback, setCodeFeedback] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  // Auto-detect Universal Local/LAN Server (Gen 1-7 UPR-FVX)
+  // Auto-detect Universal Local/LAN Server (Gen 1-7 UPR-FVX) & auto-join ?room=SL-XXXX&player=... links!
   useEffect(() => {
     let alive = true;
+    const params = new URLSearchParams(window.location.search);
+    const qRoom = params.get('room')?.trim().toUpperCase() || '';
+    const qPlayer = params.get('player')?.trim() || '';
+    const qCode = params.get('code')?.trim() || '';
+    const qSeed = params.get('seed')?.trim() || '';
+
+    if (qCode) {
+      try {
+        const decoded = decodeUniversalCode(qCode);
+        setSettings(qSeed ? { ...decoded, seed: qSeed } : decoded);
+        setPreset('custom');
+        setJoinedRoomBanner(`Reglas cargadas por enlace${qSeed ? ` con tu semilla propia: ${qSeed}` : ''}.`);
+      } catch {
+        // ignore invalid query code
+      }
+    }
+
     fetch('/api/status')
       .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (alive && data?.online) setServerStatus(data as ServerStatus);
+      .then(async (data) => {
+        if (!alive || !data?.online) return;
+        setServerStatus(data as ServerStatus);
+        if (qRoom) {
+          setUrlRoomInfo({ code: qRoom, player: qPlayer });
+          try {
+            const rRoom = await fetch(`/api/coop/${encodeURIComponent(qRoom)}`);
+            if (rRoom.ok) {
+              const roomData = await rRoom.json();
+              if (roomData.settingsCode) {
+                const decoded = decodeUniversalCode(roomData.settingsCode);
+                const matchedPlayer = (roomData.run?.players || []).find(
+                  (p: { name: string; playerSeed?: string }) =>
+                    p.name.toLowerCase() === qPlayer.toLowerCase()
+                );
+                const pSeed = matchedPlayer?.playerSeed || decoded.seed;
+                setSettings({ ...decoded, seed: pSeed });
+                setPreset('custom');
+                setJoinedRoomBanner(
+                  `🔗 Conectado a Sala ${qRoom}${qPlayer ? ` como ${qPlayer}` : ''} · Mismas reglas cargadas + tu semilla individual: ${pSeed}`
+                );
+              }
+            }
+          } catch {
+            // ignore room fetch error
+          }
+        }
       })
       .catch(() => {
         // Running as standalone offline HTML
@@ -337,13 +382,14 @@ export default function App() {
             )}
           </div>
 
-          {/* 5 Navigation Tabs */}
-          <nav className="grid grid-cols-5 gap-1 rounded-xl bg-slate-900/90 border border-slate-800 p-1">
+          {/* 6 Navigation Tabs */}
+          <nav className="grid grid-cols-3 sm:grid-cols-6 gap-1 rounded-xl bg-slate-900/90 border border-slate-800 p-1">
             {(
               [
                 { id: 'randomizer', label: 'Randomizer', icon: <Dices className="h-3.5 w-3.5" /> },
+                { id: 'tracker', label: 'Modos/Locke', icon: <Heart className="h-3.5 w-3.5" /> },
+                { id: 'pokeinfo', label: 'PokeInfo', icon: <BookOpen className="h-3.5 w-3.5" /> },
                 { id: 'caps', label: 'Level Caps', icon: <Trophy className="h-3.5 w-3.5" /> },
-                { id: 'tracker', label: 'Tracker', icon: <Heart className="h-3.5 w-3.5" /> },
                 { id: 'showdown', label: 'Showdown', icon: <Swords className="h-3.5 w-3.5" /> },
                 { id: 'patcher', label: 'Mods/Parche', icon: <Layers className="h-3.5 w-3.5" /> },
               ] as const
@@ -378,6 +424,19 @@ export default function App() {
           </div>
         )}
 
+        {joinedRoomBanner && (
+          <div className="rounded-xl border border-violet-500/40 bg-violet-500/15 px-3.5 py-2.5 text-xs font-semibold text-violet-100 flex items-center justify-between gap-2">
+            <span>{joinedRoomBanner}</span>
+            <button
+              type="button"
+              onClick={() => setActiveTab('tracker')}
+              className="shrink-0 rounded-lg bg-violet-500 hover:bg-violet-400 px-2.5 py-1 text-[11px] font-bold text-white"
+            >
+              Ir a la Sala
+            </button>
+          </div>
+        )}
+
         {activeTab === 'caps' && (
           <LevelCapsTab
             trainerLevelModifierPct={settings.trainersLevelModifierPct}
@@ -386,12 +445,27 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'pokeinfo' && (
+          <PokeInfoTab
+            lastSpoilerText={output?.spoilerText || ''}
+            minCatchRateSetting={settings.wildMinCatchRate}
+          />
+        )}
+
         {activeTab === 'tracker' && (
           <LockeTrackerTab
             activeCaps={effectiveLevelCaps}
             currentSeed={settings.seed}
+            shareCode={shareCode}
             lastSpoilerText={output?.spoilerText || ''}
             serverOnline={Boolean(serverStatus?.online)}
+            lanBaseUrl={serverStatus?.lanUrls?.[0] || ''}
+            initialRoomCode={urlRoomInfo.code}
+            initialPlayerName={urlRoomInfo.player}
+            onApplyPlayerSeed={(pSeed) => {
+              updateSetting('seed', pSeed);
+              setActiveTab('randomizer');
+            }}
             onSendTeamToShowdown={(team) => {
               setShowdownTeamFromTracker(team);
               setActiveTab('showdown');

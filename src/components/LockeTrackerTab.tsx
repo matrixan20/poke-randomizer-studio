@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Award,
   CheckCircle2,
+  Copy,
+  Dices,
   Download,
   Heart,
   Image as ImageIcon,
@@ -18,7 +20,7 @@ import {
   Upload,
   Users,
 } from 'lucide-react';
-import { renderHallOfFamePng } from '../core/universal/hallOfFameCanvas';
+import { renderFallenMemorialPng, renderHallOfFamePng } from '../core/universal/hallOfFameCanvas';
 import { LOCKE_GAME_PRESETS } from '../core/universal/lockeRoutes';
 import { parsePokemonSaveFile } from '../core/universal/saveParser';
 import {
@@ -28,12 +30,16 @@ import {
 } from '../core/universal/showdown';
 import {
   CoopCombatAlert,
+  DEFAULT_DUAL_WHEEL_OPTIONS,
   DuelRecord,
   EncounterStatus,
   LinkedRouteEncounter,
+  RUN_MODE_META,
+  RunMode,
   SoulLinkRun,
   applyChainDeath,
   createSoulLinkRun,
+  getSlotStatus,
   migrateLegacyRun,
   parseShowdownBattleLog,
 } from '../core/universal/soullink';
@@ -79,14 +85,24 @@ type TrackerSubTab = 'routes' | 'coverage' | 'duels' | 'hof';
 export function LockeTrackerTab({
   activeCaps,
   currentSeed,
+  shareCode,
   lastSpoilerText,
   serverOnline,
+  lanBaseUrl,
+  initialRoomCode,
+  initialPlayerName,
+  onApplyPlayerSeed,
   onSendTeamToShowdown,
 }: {
   activeCaps: { leader: string; cap: number }[];
   currentSeed: string;
+  shareCode: string;
   lastSpoilerText: string;
   serverOnline: boolean;
+  lanBaseUrl: string;
+  initialRoomCode?: string;
+  initialPlayerName?: string;
+  onApplyPlayerSeed: (seed: string) => void;
   onSendTeamToShowdown: (team: ShowdownMon[]) => void;
 }) {
   const [subTab, setSubTab] = useState<TrackerSubTab>('routes');
@@ -98,33 +114,40 @@ export function LockeTrackerTab({
   const [search, setSearch] = useState('');
   const [customRoute, setCustomRoute] = useState('');
   const [newGameId, setNewGameId] = useState('platinum');
+  const [newMode, setNewMode] = useState<RunMode>('soullink');
   const [newPlayerCount, setNewPlayerCount] = useState<1 | 2 | 3 | 4>(2);
+  const [newDistinctSeeds, setNewDistinctSeeds] = useState(true);
   const [newPlayerNames, setNewPlayerNames] = useState<string[]>(['Matías', 'Pancho', 'Jugador 3', 'Jugador 4']);
+  const [newTeamNames, setNewTeamNames] = useState<[string, string]>(['Equipo A', 'Equipo B']);
   const [selectedPlayerIdx, setSelectedPlayerIdx] = useState(0);
   const [capIdx, setCapIdx] = useState(0);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   // Co-op real-time SSE room state
   const [roomCode, setRoomCode] = useState<string>('');
-  const [joinInput, setJoinInput] = useState<string>('');
-  const [myCoopName, setMyCoopName] = useState<string>('Matías');
+  const [joinInput, setJoinInput] = useState<string>(initialRoomCode || '');
+  const [myCoopName, setMyCoopName] = useState<string>(initialPlayerName || 'Matías');
   const [onlineCount, setOnlineCount] = useState<number>(0);
   const [combatAlert, setCombatAlert] = useState<CoopCombatAlert | null>(null);
   const [alertRouteInput, setAlertRouteInput] = useState<string>('');
   const esRef = useRef<EventSource | null>(null);
   const skipNextPushRef = useRef(false);
 
-  // Duels form state
+  // Duels form & Reward/Punishment Wheel state
   const [duelLabel, setDuelLabel] = useState('Dual Medalla 1');
   const [duelWinnerId, setDuelWinnerId] = useState('p1');
   const [duelMvp, setDuelMvp] = useState('');
   const [duelMvpKos, setDuelMvpKos] = useState(2);
   const [duelNotes, setDuelNotes] = useState('');
   const [replayPaste, setReplayPaste] = useState('');
+  const [wheelOptions, setWheelOptions] = useState<string[]>([...DEFAULT_DUAL_WHEEL_OPTIONS]);
+  const [wheelSpinning, setWheelSpinning] = useState(false);
+  const [wheelResult, setWheelResult] = useState<string>('');
 
-  // Hall of Fame PNG state
+  // Hall of Fame & Fallen Memorial PNG state
   const [hofTitle, setHofTitle] = useState('');
   const [hofPngUrl, setHofPngUrl] = useState<string | null>(null);
+  const [memorialPngUrl, setMemorialPngUrl] = useState<string | null>(null);
   const [hofBusy, setHofBusy] = useState(false);
 
   useEffect(() => {
@@ -214,26 +237,59 @@ export function LockeTrackerTab({
   };
 
   useEffect(() => {
+    if (initialRoomCode && serverOnline && !roomCode) {
+      connectRoomStream(initialRoomCode);
+    }
     return () => {
       if (esRef.current) esRef.current.close();
     };
-  }, []);
+  }, [initialRoomCode, serverOnline]);
 
   const handleCreateCoopRoom = async () => {
     try {
       const resp = await fetch('/api/coop/rooms', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ run: activeRun }),
+        body: JSON.stringify({ run: activeRun, settingsCode: shareCode }),
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || 'Error creando sala');
       setMyCoopName(activePlayer.name);
       connectRoomStream(data.code);
-      setFeedback(`¡Sala Co-op ${data.code} creada! Comparte este código con tu amigo en la misma red / Tailscale.`);
+      setFeedback(`¡Sala Co-op ${data.code} creada con tus reglas! Copia el enlace individual de cada jugador abajo.`);
     } catch (e) {
       setFeedback(e instanceof Error ? e.message : 'No se pudo crear la sala Co-op');
     }
+  };
+
+  const copyPlayerInviteLink = async (playerName: string, playerSeed?: string) => {
+    const base = lanBaseUrl || window.location.origin;
+    const url = roomCode
+      ? `${base}/?room=${encodeURIComponent(roomCode)}&player=${encodeURIComponent(playerName)}`
+      : `${base}/?seed=${encodeURIComponent(playerSeed || activeRun.seed)}&code=${encodeURIComponent(shareCode)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setFeedback(`📋 Link para ${playerName} copiado (semilla: ${playerSeed || activeRun.seed}, mismas reglas).`);
+      setTimeout(() => setFeedback(null), 3000);
+    } catch {
+      setFeedback(`Link para ${playerName}: ${url}`);
+    }
+  };
+
+  const handleSpinWheel = () => {
+    if (wheelOptions.length === 0 || wheelSpinning) return;
+    setWheelSpinning(true);
+    let ticks = 0;
+    const timer = setInterval(() => {
+      const pick = wheelOptions[Math.floor(Math.random() * wheelOptions.length)];
+      setWheelResult(pick);
+      ticks++;
+      if (ticks >= 14) {
+        clearInterval(timer);
+        setWheelSpinning(false);
+        setDuelNotes((prev) => (prev ? `${prev} · Ruleta: ${pick}` : `Ruleta: ${pick}`));
+      }
+    }, 85);
   };
 
   const handleJoinCoopRoom = () => {
@@ -377,16 +433,20 @@ export function LockeTrackerTab({
   }, [activeRun, filter, search]);
 
   const handleCreateRun = () => {
-    const names = newPlayerNames.slice(0, newPlayerCount);
+    const count = newMode === 'solo' ? 1 : newMode === 'souldual_teams' ? 4 : newPlayerCount;
+    const names = newPlayerNames.slice(0, count);
     const next = createSoulLinkRun({
       presetId: newGameId,
+      mode: newMode,
+      distinctSeeds: newDistinctSeeds,
       seed: currentSeed,
       playerNames: names,
+      teamNames: newTeamNames,
     });
     setRuns((prev) => [next, ...prev]);
     setActiveRunId(next.id);
     setSelectedPlayerIdx(0);
-    setFeedback(`Nueva partida "${next.name}" creada (${next.players.length} jugador${next.players.length > 1 ? 'es' : ''}).`);
+    setFeedback(`Nueva partida "${next.name}" (${RUN_MODE_META[next.mode].label}) creada.`);
     setTimeout(() => setFeedback(null), 2500);
   };
 
@@ -553,6 +613,18 @@ export function LockeTrackerTab({
       setHofPngUrl(url);
     } catch (e) {
       setFeedback(e instanceof Error ? e.message : 'Error generando tarjeta Salón de la Fama');
+    } finally {
+      setHofBusy(false);
+    }
+  };
+
+  const handleRenderMemorial = async () => {
+    setHofBusy(true);
+    try {
+      const url = await renderFallenMemorialPng(activeRun);
+      setMemorialPngUrl(url);
+    } catch (e) {
+      setFeedback(e instanceof Error ? e.message : 'Error generando Memorial de Caídos');
     } finally {
       setHofBusy(false);
     }
@@ -813,8 +885,30 @@ export function LockeTrackerTab({
 
               <div className="space-y-2">
                 <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  Nueva partida (Solo / Dualocke / TriSoulLink / 4P)
+                  Nueva partida (elige modalidad y jugadores)
                 </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(Object.keys(RUN_MODE_META) as RunMode[]).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => {
+                        setNewMode(m);
+                        if (m === 'solo') setNewPlayerCount(1);
+                        else if (m === 'souldual_teams') setNewPlayerCount(4);
+                        else if (newPlayerCount < 2) setNewPlayerCount(2);
+                      }}
+                      className={`rounded-lg border px-2 py-1.5 text-left transition-all ${
+                        newMode === m
+                          ? 'border-violet-400 bg-violet-500/20 text-white'
+                          : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="text-[11px] font-extrabold">{RUN_MODE_META[m].label}</div>
+                      <div className="text-[10px] opacity-80">{RUN_MODE_META[m].badge}</div>
+                    </button>
+                  ))}
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <select
                     value={newGameId}
@@ -827,16 +921,25 @@ export function LockeTrackerTab({
                       </option>
                     ))}
                   </select>
-                  <select
-                    value={newPlayerCount}
-                    onChange={(e) => setNewPlayerCount(Number(e.target.value) as 1 | 2 | 3 | 4)}
-                    className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs font-bold text-violet-200 outline-none"
-                  >
-                    <option value={1}>1P (Solo)</option>
-                    <option value={2}>2P (Dualocke)</option>
-                    <option value={3}>3P (TriSoulLink)</option>
-                    <option value={4}>4P (SquadLink)</option>
-                  </select>
+                  {(newMode === 'dual' || newMode === 'soullink') && (
+                    <select
+                      value={newPlayerCount}
+                      onChange={(e) => setNewPlayerCount(Number(e.target.value) as 2 | 3 | 4)}
+                      className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs font-bold text-violet-200 outline-none"
+                    >
+                      <option value={2}>2 Jugadores</option>
+                      <option value={3}>3 Jugadores</option>
+                      <option value={4}>4 Jugadores</option>
+                    </select>
+                  )}
+                  <label className="inline-flex items-center gap-1 text-[11px] text-slate-300 cursor-pointer" title="Mismas reglas, pero cada jugador recibe una semilla única">
+                    <input
+                      type="checkbox"
+                      checked={newDistinctSeeds}
+                      onChange={(e) => setNewDistinctSeeds(e.target.checked)}
+                    />
+                    <span>Semilla propia</span>
+                  </label>
                   <button
                     type="button"
                     onClick={handleCreateRun}
@@ -846,8 +949,24 @@ export function LockeTrackerTab({
                     <span>Crear</span>
                   </button>
                 </div>
+                {newMode === 'souldual_teams' && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      value={newTeamNames[0]}
+                      onChange={(e) => setNewTeamNames([e.target.value, newTeamNames[1]])}
+                      placeholder="Nombre Equipo A (P1+P2)"
+                      className="rounded-lg border border-violet-500/40 bg-slate-900 px-2 py-1 text-[11px] font-bold text-violet-200"
+                    />
+                    <input
+                      value={newTeamNames[1]}
+                      onChange={(e) => setNewTeamNames([newTeamNames[0], e.target.value])}
+                      placeholder="Nombre Equipo B (P3+P4)"
+                      className="rounded-lg border border-amber-500/40 bg-slate-900 px-2 py-1 text-[11px] font-bold text-amber-200"
+                    />
+                  </div>
+                )}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                  {Array.from({ length: newPlayerCount }).map((_, idx) => (
+                  {Array.from({ length: newMode === 'solo' ? 1 : newMode === 'souldual_teams' ? 4 : newPlayerCount }).map((_, idx) => (
                     <input
                       key={idx}
                       value={newPlayerNames[idx]}
@@ -927,6 +1046,38 @@ export function LockeTrackerTab({
                   >
                     🏆 ¡Combate de Jefe!
                   </button>
+                </div>
+
+                {/* Per-player seeds & direct join links */}
+                <div className="pt-2 border-t border-violet-500/20 flex flex-wrap gap-1.5">
+                  {activeRun.players.map((pl) => (
+                    <div
+                      key={pl.id}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/80 px-2 py-1 text-[11px]"
+                    >
+                      <span style={{ color: pl.color }} className="font-bold">
+                        {pl.name}
+                        {activeRun.mode === 'souldual_teams' ? ` (${pl.teamName})` : ''}:
+                      </span>
+                      <span className="font-mono text-slate-300">{pl.playerSeed || activeRun.seed}</span>
+                      <button
+                        type="button"
+                        onClick={() => onApplyPlayerSeed(pl.playerSeed || activeRun.seed)}
+                        className="rounded bg-violet-500/20 hover:bg-violet-500/35 px-1.5 py-0.5 text-[10px] font-bold text-violet-200"
+                        title="Aplicar esta semilla en el Randomizer"
+                      >
+                        Usar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => copyPlayerInviteLink(pl.name, pl.playerSeed)}
+                        className="inline-flex items-center gap-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/35 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200"
+                        title="Copiar link directo con mismas reglas + semilla individual"
+                      >
+                        <Copy className="h-2.5 w-2.5" /> Link
+                      </button>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
@@ -1113,16 +1264,23 @@ export function LockeTrackerTab({
                           level: 5,
                         };
                         const slotOverCap = currentCap && enc.status === 'team' && slot.level > currentCap.cap;
+                        const slotStatus = getSlotStatus(activeRun, enc, pl.id);
                         return (
                           <div
                             key={pl.id}
-                            className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-900/70 p-2"
+                            className={`flex flex-wrap items-center gap-1.5 rounded-lg border p-2 ${
+                              slotStatus === 'dead'
+                                ? 'border-rose-500/50 bg-rose-950/30 opacity-75'
+                                : 'border-slate-800/90 bg-slate-900/70'
+                            }`}
                           >
                             <span
                               style={{ color: pl.color }}
                               className="text-[10px] font-extrabold uppercase min-w-[54px] truncate"
+                              title={activeRun.mode === 'souldual_teams' ? `${pl.name} (${pl.teamName})` : pl.name}
                             >
                               ● {pl.name}
+                              {activeRun.mode === 'souldual_teams' ? ` [${pl.teamName}]` : ''}
                             </span>
                             <input
                               value={slot.species}
@@ -1153,15 +1311,17 @@ export function LockeTrackerTab({
                               }`}
                               title="Nivel"
                             />
-                            {enc.status !== 'dead' && slot.species.trim() && (
+                            {slotStatus !== 'dead' && slot.species.trim() && (
                               <button
                                 type="button"
                                 onClick={() => handleChainDeathClick(enc.id, pl.id)}
                                 className="rounded bg-rose-500/15 border border-rose-500/40 hover:bg-rose-500/30 px-2 py-1 text-[11px] font-bold text-rose-200"
                                 title={
-                                  activeRun.players.length > 1
-                                    ? 'Marcar caído → Muerte en cadena automática para todo el vínculo'
-                                    : 'Marcar Pokémon caído'
+                                  activeRun.mode === 'souldual_teams'
+                                    ? `Marcar caído → Muerte en cadena solo para ${pl.teamName}`
+                                    : activeRun.mode === 'soullink'
+                                      ? 'Marcar caído → Muerte en cadena para todo el grupo'
+                                      : 'Marcar Pokémon caído'
                                 }
                               >
                                 💀
@@ -1363,6 +1523,45 @@ export function LockeTrackerTab({
               </div>
             </div>
 
+            {/* Dual Reward / Punishment Wheel */}
+            <div className="rounded-xl border border-amber-500/35 bg-gradient-to-r from-amber-500/10 via-fuchsia-500/10 to-violet-500/10 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-extrabold text-white">🎡 Ruleta de Recompensas / Castigos Post-Dual</h3>
+                  <p className="text-xs text-slate-300">
+                    Gírala después de cada combate Dual para añadir una cláusula épica (se copia directo a las notas del Dual).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={wheelSpinning}
+                  onClick={handleSpinWheel}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 px-4 py-2 text-xs font-extrabold text-slate-950 shadow-lg"
+                >
+                  <Dices className="h-4 w-4" />
+                  <span>{wheelSpinning ? 'Girando...' : 'Girar Ruleta'}</span>
+                </button>
+              </div>
+              {wheelResult && (
+                <div className="rounded-xl border border-amber-400/50 bg-slate-950/90 px-4 py-3 text-sm font-bold text-amber-200 text-center">
+                  {wheelResult}
+                </div>
+              )}
+              <details className="text-xs text-slate-400">
+                <summary className="cursor-pointer font-semibold hover:text-slate-200">
+                  Editar opciones de la ruleta ({wheelOptions.length})
+                </summary>
+                <textarea
+                  rows={4}
+                  value={wheelOptions.join('\n')}
+                  onChange={(e) =>
+                    setWheelOptions(e.target.value.split('\n').map((l) => l.trim()).filter(Boolean))
+                  }
+                  className="w-full mt-2 rounded-lg border border-slate-700 bg-slate-950 p-2 text-xs text-slate-200"
+                />
+              </details>
+            </div>
+
             {/* History list */}
             <div className="space-y-2">
               {activeRun.duels.length === 0 ? (
@@ -1431,7 +1630,16 @@ export function LockeTrackerTab({
                 className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-fuchsia-600 hover:brightness-110 px-4 py-2.5 text-xs font-extrabold text-white shadow-lg"
               >
                 <ImageIcon className="h-4 w-4" />
-                <span>{hofBusy ? 'Renderizando sprites...' : 'Generar Tarjeta HD'}</span>
+                <span>{hofBusy ? 'Renderizando...' : 'Salón de la Fama HD'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={hofBusy}
+                onClick={handleRenderMemorial}
+                className="inline-flex items-center gap-2 rounded-xl border border-rose-500/50 bg-rose-500/15 hover:bg-rose-500/25 px-4 py-2.5 text-xs font-extrabold text-rose-200"
+              >
+                <Skull className="h-4 w-4" />
+                <span>Memorial Caídos PNG</span>
               </button>
               {hofPngUrl && (
                 <button
@@ -1440,7 +1648,22 @@ export function LockeTrackerTab({
                   className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2.5 text-xs font-extrabold text-slate-950"
                 >
                   <Download className="h-4 w-4" />
-                  <span>Descargar PNG</span>
+                  <span>Descargar Campeones</span>
+                </button>
+              )}
+              {memorialPngUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const a = document.createElement('a');
+                    a.href = memorialPngUrl;
+                    a.download = `InMemoriam_${activeRun.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.png`;
+                    a.click();
+                  }}
+                  className="inline-flex items-center gap-2 rounded-xl bg-rose-500 hover:bg-rose-400 px-4 py-2.5 text-xs font-extrabold text-white"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>Descargar Memorial</span>
                 </button>
               )}
             </div>
@@ -1450,6 +1673,16 @@ export function LockeTrackerTab({
                 <img
                   src={hofPngUrl}
                   alt="Tarjeta Salón de la Fama"
+                  className="w-full h-auto rounded-xl shadow-2xl"
+                />
+              </div>
+            )}
+
+            {memorialPngUrl && (
+              <div className="rounded-2xl border border-rose-500/30 bg-slate-950 p-2 overflow-hidden">
+                <img
+                  src={memorialPngUrl}
+                  alt="Memorial de Caídos"
                   className="w-full h-auto rounded-xl shadow-2xl"
                 />
               </div>

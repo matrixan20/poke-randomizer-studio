@@ -8,6 +8,7 @@ import { applyRomPatch } from './patcher/romPatcher';
 import { MOVE_COUNT, POKEMON_COUNT } from './platinum/data';
 import { inspectPlatinumRom, randomizePlatinumOffline } from './platinum/randomizer';
 import { PT_FRIENDSHIP_EVO_PREFIX, PT_TM_DATA_PREFIX } from './platinum/romConfig';
+import { calculateCatchProbability } from './universal/catchCalculator';
 import { generateAntiSpoilerGuideHtml, parseGuideFromLog } from './universal/guideGenerator';
 import { computeAdjustedCap } from './universal/levelCaps';
 import { LOCKE_GAME_PRESETS } from './universal/lockeRoutes';
@@ -22,10 +23,13 @@ import { createEmptyMon, formatTeamToShowdown, parseSpoilerLogForShowdown } from
 import {
   applyChainDeath,
   createSoulLinkRun,
+  derivePlayerSeed,
+  getSlotStatus,
   migrateLegacyRun,
   parseShowdownBattleLog,
 } from './universal/soullink';
 import { analyzeTeamCoverage, computeDefenseMultiplier } from './universal/typeAnalyzer';
+import { getSpeciesTypeInfo } from './universal/typeData';
 import { encodeToUprFvxSettingsString } from './universal/uprFvxEncoder';
 
 function testBlzAndNarc() {
@@ -583,6 +587,59 @@ function testGen3To7SaveParsers() {
   console.log('✓ Gen 3–7 .sav/.dsv/main binary save parsers & Locke Tracker presets passed');
 }
 
+function testPokeInfoAndSoulDual2v2() {
+  const mewtwo = getSpeciesTypeInfo('Mewtwo');
+  assert.ok(mewtwo && mewtwo.catchRate === 3 && mewtwo.baseStats.spa === 154);
+  const pikachu = getSpeciesTypeInfo('Pikachu');
+  assert.ok(pikachu && pikachu.catchRate === 190);
+
+  const mb = calculateCatchProbability({
+    catchRate: 3, types: ['Psychic'], hpPercent: 100, level: 70, ball: 'master',
+    status: 'none', turn: 1, isNightOrCave: false, isWaterEncounter: false, alreadyOwned: false, genGroup: 'gen57',
+  });
+  assert.equal(mb.perThrowPct, 100);
+
+  const ultraMewtwo = calculateCatchProbability({
+    catchRate: 3, types: ['Psychic'], hpPercent: 1, level: 70, ball: 'ultra',
+    status: 'slp_frz', turn: 5, isNightOrCave: true, isWaterEncounter: false, alreadyOwned: false, genGroup: 'gen57',
+  });
+  const duskMewtwo = calculateCatchProbability({
+    catchRate: 3, types: ['Psychic'], hpPercent: 1, level: 70, ball: 'dusk',
+    status: 'slp_frz', turn: 5, isNightOrCave: true, isWaterEncounter: false, alreadyOwned: false, genGroup: 'gen57',
+  });
+  assert.ok(duskMewtwo.perThrowPct > ultraMewtwo.perThrowPct, 'Dusk Ball at night must beat Ultra Ball');
+
+  const run2v2 = createSoulLinkRun({
+    presetId: 'platinum',
+    mode: 'souldual_teams',
+    distinctSeeds: true,
+    seed: 'CUP26',
+    playerNames: ['Matias', 'Pancho', 'Cami', 'Nico'],
+    teamNames: ['Los Cracks', 'Equipo Rival'],
+  });
+  assert.equal(run2v2.players.length, 4);
+  assert.equal(run2v2.players[0].teamId, 'teamA');
+  assert.equal(run2v2.players[1].teamId, 'teamA');
+  assert.equal(run2v2.players[2].teamId, 'teamB');
+  assert.equal(run2v2.players[3].teamId, 'teamB');
+  assert.notEqual(run2v2.players[0].playerSeed, run2v2.players[1].playerSeed);
+  assert.equal(derivePlayerSeed('SAME', 'Matias', 0, false), 'SAME');
+
+  run2v2.encounters[0].status = 'team';
+  run2v2.encounters[0].slots[0].species = 'Garchomp';
+  run2v2.encounters[0].slots[1].species = 'Lucario';
+  run2v2.encounters[0].slots[2].species = 'Milotic';
+  run2v2.encounters[0].slots[3].species = 'Scizor';
+
+  const afterTeamADeath = applyChainDeath(run2v2, run2v2.encounters[0].id, 'p1', 'Ruta 205');
+  assert.equal(getSlotStatus(afterTeamADeath, afterTeamADeath.encounters[0], 'p1'), 'dead');
+  assert.equal(getSlotStatus(afterTeamADeath, afterTeamADeath.encounters[0], 'p2'), 'dead');
+  assert.equal(getSlotStatus(afterTeamADeath, afterTeamADeath.encounters[0], 'p3'), 'team', 'Rival team must stay alive!');
+  assert.equal(getSlotStatus(afterTeamADeath, afterTeamADeath.encounters[0], 'p4'), 'team', 'Rival team must stay alive!');
+
+  console.log('✓ PokeInfo Catch Rate Calculator & SoulDual 2v2 team-scoped Chain Death + Per-Player Seeds passed');
+}
+
 testBlzAndNarc();
 testUniversalSettingsAndEncoder();
 testShowdownExporter();
@@ -591,4 +648,5 @@ testIpsPatcher();
 testAntiSpoilerGuideGenerator();
 testGen3To7SaveParsers();
 testTypeAnalyzerAndSoulLink();
-console.log('ALL V2.2 TESTS PASSED!');
+testPokeInfoAndSoulDual2v2();
+console.log('ALL V2.3 TESTS PASSED!');

@@ -5,7 +5,7 @@
 //   - TriSoulLink / SquadLink (3-4 Trainers + Scoreboard + Linked Teams)
 
 import { LOCKE_GAME_PRESETS } from './lockeRoutes';
-import { SoulLinkRun } from './soullink';
+import { RUN_MODE_META, SoulLinkRun, getSlotStatus } from './soullink';
 import { TYPE_COLORS, TYPE_ES } from './typeAnalyzer';
 import { getSpeciesTypeInfo } from './typeData';
 
@@ -107,12 +107,7 @@ export async function renderHallOfFamePng(run: SoulLinkRun, customTitle?: string
 
   const gamePreset = LOCKE_GAME_PRESETS.find((g) => g.id === run.gameId);
   const gameName = gamePreset ? gamePreset.name : run.gameId;
-  const modeTag =
-    playerCount === 1
-      ? 'SALÓN DE LA FAMA · LOCKE SOLO'
-      : playerCount === 2
-        ? 'SALÓN DE LA FAMA · DUALOCKE / SOULLINK'
-        : `SALÓN DE LA FAMA · TRISOULLINK (${playerCount} JUGADORES)`;
+  const modeTag = `SALÓN DE LA FAMA · ${RUN_MODE_META[run.mode]?.label.toUpperCase() || 'LOCKE'} (${playerCount}P)`;
 
   // Top Header Banner
   ctx.fillStyle = '#fcd34d';
@@ -402,8 +397,119 @@ export async function renderHallOfFamePng(run: SoulLinkRun, customTitle?: string
   // Footer branding
   ctx.fillStyle = '#64748b';
   ctx.font = '600 16px system-ui, sans-serif';
-  ctx.fillText('Generado con PokeRandomizer Studio v2.2 · Universal Gen 1–7', 68, H - 46);
+  ctx.fillText('Generado con PokeRandomizer Studio v2.3 · Universal Gen 1–7', 68, H - 46);
   ctx.fillText(new Date().toLocaleDateString('es-CL'), W - 170, H - 46);
 
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * Generates an "In Memoriam — Fallen Cemetery" HD PNG poster celebrating all fallen Pokémon & links.
+ */
+export async function renderFallenMemorialPng(run: SoulLinkRun): Promise<string> {
+  const fallenList: { route: string; species: string; nickname: string; level: number; playerName: string; color: string; note: string }[] = [];
+  for (const enc of run.encounters) {
+    for (const pl of run.players) {
+      const st = getSlotStatus(run, enc, pl.id);
+      if (st !== 'dead') continue;
+      const sl = enc.slots.find((s) => s.playerId === pl.id);
+      if (!sl || (!sl.species.trim() && !sl.nickname.trim())) continue;
+      fallenList.push({
+        route: enc.route,
+        species: sl.species || 'Pokémon',
+        nickname: sl.nickname,
+        level: sl.level,
+        playerName: pl.name,
+        color: pl.color,
+        note: enc.deathNote || '',
+      });
+    }
+  }
+
+  const W = 1600;
+  const rows = Math.max(2, Math.ceil(Math.min(18, fallenList.length) / 3));
+  const H = Math.max(760, 260 + rows * 150 + 90);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('No se pudo inicializar Canvas 2D');
+
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, '#09090b');
+  bg.addColorStop(0.5, '#18111c');
+  bg.addColorStop(1, '#0c0a09');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  roundRect(ctx, 28, 28, W - 56, H - 56, 26);
+  ctx.strokeStyle = 'rgba(244, 63, 94, 0.35)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  ctx.fillStyle = '#fda4af';
+  ctx.font = '800 20px system-ui, sans-serif';
+  ctx.fillText(`🕊️  IN MEMORIAM · CEMENTERIO DE CAÍDOS (${fallenList.length})`, 68, 86);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 42px system-ui, sans-serif';
+  ctx.fillText(run.name, 68, 138);
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '600 18px system-ui, sans-serif';
+  ctx.fillText(`En honor a los compañeros que lo dieron todo en la aventura · Semilla: ${run.seed || 'N/A'}`, 68, 174);
+
+  if (fallenList.length === 0) {
+    ctx.fillStyle = '#6ee7b7';
+    ctx.font = '800 32px system-ui, sans-serif';
+    ctx.fillText('✨ ¡Cero bajas registradas hasta ahora! ¡Mucha suerte en la Liga!', 68, 340);
+  } else {
+    const shown = fallenList.slice(0, 18);
+    const cardW = 470;
+    const cardH = 126;
+    const gapX = 24;
+    const gapY = 20;
+
+    shown.forEach((f, idx) => {
+      const col = idx % 3;
+      const row = Math.floor(idx / 3);
+      const x = 68 + col * (cardW + gapX);
+      const y = 220 + row * (cardH + gapY);
+
+      roundRect(ctx, x, y, cardW, cardH, 16);
+      ctx.fillStyle = 'rgba(24, 24, 27, 0.9)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(244, 63, 94, 0.3)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      roundRect(ctx, x, y, 6, cardH, 4);
+      ctx.fillStyle = f.color;
+      ctx.fill();
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '800 22px system-ui, sans-serif';
+      ctx.fillText(`💀 ${f.nickname || f.species}`, x + 22, y + 38);
+
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '600 15px system-ui, sans-serif';
+      ctx.fillText(`${f.species} · Nv. ${f.level} · ${f.playerName}`, x + 22, y + 66);
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 14px system-ui, sans-serif';
+      ctx.fillText(`Ruta: ${f.route}`, x + 22, y + 92);
+
+      if (f.note) {
+        ctx.fillStyle = '#fda4af';
+        ctx.font = 'italic 12px system-ui, sans-serif';
+        ctx.fillText(f.note.slice(0, 56), x + 22, y + 114);
+      }
+    });
+  }
+
+  ctx.fillStyle = '#64748b';
+  ctx.font = '600 16px system-ui, sans-serif';
+  ctx.fillText('PokeRandomizer Studio v2.3 · In Memoriam', 68, H - 46);
   return canvas.toDataURL('image/png');
 }

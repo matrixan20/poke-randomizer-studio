@@ -1,15 +1,19 @@
-// Multi-Player SoulLink / Dualocke / TriSoulLink Engine + Showdown Battle Replay Parser
-// Supports 1 (Solo), 2 (Dualocke), 3 (TriSoulLink) or 4 players with automatic chain-death
-// across linked routes, combat check-in alerts, and Duel scoreboard tracking.
+// Multi-Mode Engine: Solo, Dualocke (FFA 2-4P), SoulLink (Co-op 2-4P) & SoulDual Teams (2v2!)
+// Plus per-player deterministic seed derivation (same rules, unique seeds), team-scoped chain death,
+// Dual Reward/Punishment Wheel, and Pokémon Showdown Battle Replay Parser.
 
 import { LOCKE_GAME_PRESETS } from './lockeRoutes';
 
+export type RunMode = 'solo' | 'dual' | 'soullink' | 'souldual_teams';
 export type EncounterStatus = 'pending' | 'team' | 'box' | 'dead' | 'missed' | 'dupes';
 
 export interface LockePlayer {
   id: string;
   name: string;
   color: string;
+  teamId: string; // e.g. 'solo', 'p1', 'coop', 'teamA', 'teamB'
+  teamName: string; // e.g. 'Equipo A', 'Equipo B', 'Cooperativo'
+  playerSeed?: string; // Unique seed derived from host baseSeed + same rules!
 }
 
 export interface LinkedMonSlot {
@@ -24,30 +28,35 @@ export interface LinkedRouteEncounter {
   id: string;
   route: string;
   status: EncounterStatus;
+  /** Per-team status override for 2v2 SoulDual / FFA Dual so Team A dying does NOT kill Team B! */
+  teamStatuses?: Record<string, EncounterStatus>;
   slots: LinkedMonSlot[];
   deathNote?: string;
 }
 
 export interface DuelRecord {
   id: string;
-  label: string; // e.g. "Dual Medalla 1", "Dual Pre-Liga"
+  label: string;
   date: string;
-  winnerPlayerId: string;
+  winnerPlayerId: string; // playerId or teamId (in 2v2 SoulDual)
   winnerName: string;
   participants: string[];
   mvpSpecies: string;
   mvpKos: number;
+  wheelOutcome?: string;
   notes: string;
 }
 
 export interface SoulLinkRun {
   id: string;
   name: string;
+  mode: RunMode;
+  distinctSeeds: boolean;
   gameId: string;
   seed: string;
   createdAt: string;
   badgesEarned: number;
-  players: LockePlayer[]; // 1 = Solo, 2 = Dualocke, 3 = TriSoulLink, 4 = Squad
+  players: LockePlayer[];
   encounters: LinkedRouteEncounter[];
   duels: DuelRecord[];
 }
@@ -64,34 +73,130 @@ export interface CoopCombatAlert {
 
 export const PLAYER_COLORS = ['#8b5cf6', '#10b981', '#f59e0b', '#ec4899'] as const;
 
+export const RUN_MODE_META: Record<
+  RunMode,
+  { label: string; badge: string; desc: string; hasChainDeath: boolean; hasDuels: boolean }
+> = {
+  solo: {
+    label: 'Solo Locke',
+    badge: '1 Jugador',
+    desc: 'Aventura individual clásica con Level Caps, Debilidades y Salón de la Fama.',
+    hasChainDeath: false,
+    hasDuels: false,
+  },
+  dual: {
+    label: 'Dualocke (Competitivo)',
+    badge: '2–4P · Todos vs Todos',
+    desc: 'Competencia entre amigos con combates Dual entre medallas, marcador y ruleta. Sin muerte en cadena.',
+    hasChainDeath: false,
+    hasDuels: true,
+  },
+  soullink: {
+    label: 'SoulLink (Cooperativo)',
+    badge: '2–4P · Grupo Unido',
+    desc: 'Todos vinculados por ruta: si muere 1 Pokémon, cae todo el vínculo. Incluye alerta "a la par".',
+    hasChainDeath: true,
+    hasDuels: false,
+  },
+  souldual_teams: {
+    label: 'SoulDual 2v2 (Parejas vs Parejas)',
+    badge: '4P · Equipo A vs Equipo B',
+    desc: 'SoulLink con muerte en cadena DENTRO de cada pareja, y Dualocke competitivo entre Equipo A y Equipo B.',
+    hasChainDeath: true,
+    hasDuels: true,
+  },
+};
+
+export const DEFAULT_DUAL_WHEEL_OPTIONS: readonly string[] = [
+  '🎁 El ganador revive 1 Pokémon/vínculo del Cementerio (una sola vez)',
+  '🔄 Intercambio obligatorio de 1 Pokémon del equipo con el rival',
+  '🚫 El perdedor no puede usar MTs hasta ganar la siguiente medalla',
+  '💎 El ganador puede comprar/usar 1 Objeto extra de tienda especial',
+  '🧪 El perdedor debe reemplazar 1 Pokémon de su equipo por uno del PC',
+  '⚡ El ganador recibe 1 "Vida Extra" (inmunidad a 1 muerte en ruta)',
+  '🎲 Comodín: el ganador elige la regla del próximo Dual (Dobles / Monotipo / Sin objetos)',
+  '🛡️ Sin castigo: ambos siguen normal (¡se salvó por poco!)',
+];
+
+/**
+ * Generates a unique, clean deterministic seed per player while sharing identical rules.
+ */
+export function derivePlayerSeed(
+  baseSeed: string,
+  playerName: string,
+  playerIndex: number,
+  distinctSeeds: boolean
+): string {
+  const cleanBase = (baseSeed || 'POKE').trim().toUpperCase();
+  if (!distinctSeeds) return cleanBase;
+  const tag = (playerName || `P${playerIndex + 1}`)
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 6);
+  return `${cleanBase}-P${playerIndex + 1}${tag ? `-${tag}` : ''}`;
+}
+
 export function createSoulLinkRun(params: {
   presetId: string;
+  mode?: RunMode;
+  distinctSeeds?: boolean;
   name?: string;
   seed: string;
   playerNames: string[];
+  teamNames?: [string, string];
 }): SoulLinkRun {
   const preset = LOCKE_GAME_PRESETS.find((g) => g.id === params.presetId) || LOCKE_GAME_PRESETS[0];
   const cleanNames = params.playerNames.map((n) => n.trim()).filter(Boolean);
-  const finalNames = cleanNames.length > 0 ? cleanNames.slice(0, 4) : ['Entrenador 1'];
 
-  const players: LockePlayer[] = finalNames.map((name, i) => ({
-    id: `p${i + 1}`,
-    name,
-    color: PLAYER_COLORS[i % PLAYER_COLORS.length],
-  }));
+  // Infer mode if not provided
+  const mode: RunMode =
+    params.mode || (cleanNames.length <= 1 ? 'solo' : 'soullink');
+  const distinctSeeds = params.distinctSeeds ?? true;
 
-  const modeLabel =
-    players.length === 1
-      ? 'Locke Solo'
-      : players.length === 2
-        ? 'Dualocke'
-        : players.length === 3
-          ? 'TriSoulLink'
-          : 'SquadLink 4P';
+  let targetCount = cleanNames.length || 1;
+  if (mode === 'solo') targetCount = 1;
+  else if (mode === 'souldual_teams') targetCount = 4;
+  else targetCount = Math.max(2, Math.min(4, targetCount));
+
+  const finalNames: string[] = [];
+  for (let i = 0; i < targetCount; i++) {
+    finalNames.push(cleanNames[i] || `Jugador ${i + 1}`);
+  }
+
+  const teamAName = params.teamNames?.[0]?.trim() || 'Equipo A';
+  const teamBName = params.teamNames?.[1]?.trim() || 'Equipo B';
+
+  const players: LockePlayer[] = finalNames.map((name, i) => {
+    let teamId = 'coop';
+    let teamName = 'Cooperativo';
+    if (mode === 'solo') {
+      teamId = 'p1';
+      teamName = name;
+    } else if (mode === 'dual') {
+      teamId = `p${i + 1}`;
+      teamName = name;
+    } else if (mode === 'souldual_teams') {
+      const isA = i < 2;
+      teamId = isA ? 'teamA' : 'teamB';
+      teamName = isA ? teamAName : teamBName;
+    }
+    return {
+      id: `p${i + 1}`,
+      name,
+      color: PLAYER_COLORS[i % PLAYER_COLORS.length],
+      teamId,
+      teamName,
+      playerSeed: derivePlayerSeed(params.seed, name, i, distinctSeeds),
+    };
+  });
+
+  const modeTitle = RUN_MODE_META[mode].label.split(' ')[0];
 
   return {
     id: Math.random().toString(36).slice(2, 10),
-    name: params.name?.trim() || `${modeLabel} — ${preset.name.split('(')[0].trim()}`,
+    name: params.name?.trim() || `${modeTitle} — ${preset.name.split('(')[0].trim()}`,
+    mode,
+    distinctSeeds,
     gameId: preset.id,
     seed: params.seed,
     createdAt: new Date().toLocaleDateString('es-CL'),
@@ -101,6 +206,7 @@ export function createSoulLinkRun(params: {
       id: `r_${idx}_${Math.random().toString(36).slice(2, 6)}`,
       route,
       status: 'pending',
+      teamStatuses: {},
       slots: players.map((p) => ({
         playerId: p.id,
         species: '',
@@ -113,8 +219,22 @@ export function createSoulLinkRun(params: {
 }
 
 /**
- * Triggers SoulLink Chain Death: when ANY player's Pokémon dies on a route,
- * the entire linked pair/trio/quad on that route dies together!
+ * Returns the effective status of a specific player's slot on a route
+ * (supports independent Team A / Team B statuses in 2v2 SoulDual and per-player statuses in FFA Dual!).
+ */
+export function getSlotStatus(run: SoulLinkRun, enc: LinkedRouteEncounter, playerId: string): EncounterStatus {
+  const player = run.players.find((p) => p.id === playerId);
+  if (player && enc.teamStatuses && enc.teamStatuses[player.teamId]) {
+    return enc.teamStatuses[player.teamId];
+  }
+  return enc.status;
+}
+
+/**
+ * Mode-aware Chain Death:
+ * - `soullink`: kills the entire linked route across ALL players.
+ * - `souldual_teams` (2v2): kills ONLY the fallen player's TEAM (partner dies too, rival team stays alive!).
+ * - `dual` (FFA) / `solo`: kills ONLY the fallen player's own slot on that route.
  */
 export function applyChainDeath(
   run: SoulLinkRun,
@@ -122,84 +242,106 @@ export function applyChainDeath(
   fallenPlayerId: string,
   cause = 'combate'
 ): SoulLinkRun {
-  const player = run.players.find((p) => p.id === fallenPlayerId);
+  const fallenPlayer = run.players.find((p) => p.id === fallenPlayerId);
+  if (!fallenPlayer) return run;
+
   return {
     ...run,
     encounters: run.encounters.map((enc) => {
       if (enc.id !== encounterId) return enc;
       const fallenSlot = enc.slots.find((s) => s.playerId === fallenPlayerId);
       const monLabel = fallenSlot?.nickname || fallenSlot?.species || 'Pokémon';
-      const linkedOthers = enc.slots
-        .filter((s) => s.playerId !== fallenPlayerId && (s.species || s.nickname))
-        .map((s) => s.nickname || s.species);
-      const chainMsg =
-        linkedOthers.length > 0
-          ? `Cayó ${monLabel} (${player?.name || fallenPlayerId}) en ${cause} → arrastra por vínculo a ${linkedOthers.join(', ')}.`
-          : `Cayó ${monLabel} (${player?.name || fallenPlayerId}) en ${cause}.`;
+
+      // Determine teammates affected by chain death
+      const affectedTeamPlayers = run.players.filter((p) => p.teamId === fallenPlayer.teamId);
+      const linkedTeammates = affectedTeamPlayers
+        .filter((p) => p.id !== fallenPlayerId)
+        .map((p) => {
+          const sl = enc.slots.find((s) => s.playerId === p.id);
+          return sl?.nickname || sl?.species || p.name;
+        })
+        .filter(Boolean);
+
+      const note =
+        linkedTeammates.length > 0
+          ? `Cayó ${monLabel} (${fallenPlayer.name} · ${fallenPlayer.teamName}) en ${cause} → arrastra por vínculo a ${linkedTeammates.join(', ')}.`
+          : `Cayó ${monLabel} (${fallenPlayer.name}) en ${cause}.`;
+
+      const nextTeamStatuses: Record<string, EncounterStatus> = { ...(enc.teamStatuses || {}) };
+      nextTeamStatuses[fallenPlayer.teamId] = 'dead';
+
+      // Check if ALL distinct teams on this route are now dead
+      const distinctTeams = Array.from(new Set(run.players.map((p) => p.teamId)));
+      const allTeamsDead = distinctTeams.every((tid) => nextTeamStatuses[tid] === 'dead');
+
       return {
         ...enc,
-        status: 'dead',
-        deathNote: chainMsg,
+        status: run.mode === 'soullink' || run.mode === 'solo' || allTeamsDead ? 'dead' : enc.status,
+        teamStatuses: nextTeamStatuses,
+        deathNote: enc.deathNote ? `${enc.deathNote} | ${note}` : note,
       };
     }),
   };
 }
 
 /**
- * Migrates legacy v2.1 single-player LockeRun format into SoulLinkRun cleanly.
+ * Migrates legacy v2.1/v2.2 runs cleanly to v2.3 SoulLinkRun (with mode & teamId).
  */
 export function migrateLegacyRun(raw: unknown): SoulLinkRun | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   if (Array.isArray(obj.players) && Array.isArray(obj.encounters)) {
+    const rawPlayers = obj.players as Partial<LockePlayer>[];
+    const mode: RunMode =
+      (obj.mode as RunMode) || (rawPlayers.length <= 1 ? 'solo' : 'soullink');
+    const seed = String(obj.seed || '');
+    const distinctSeeds = obj.distinctSeeds !== undefined ? Boolean(obj.distinctSeeds) : true;
+    const players: LockePlayer[] = rawPlayers.map((p, i) => ({
+      id: p.id || `p${i + 1}`,
+      name: p.name || `Jugador ${i + 1}`,
+      color: p.color || PLAYER_COLORS[i % PLAYER_COLORS.length],
+      teamId: p.teamId || (mode === 'soullink' ? 'coop' : `p${i + 1}`),
+      teamName: p.teamName || (mode === 'soullink' ? 'Cooperativo' : p.name || `Jugador ${i + 1}`),
+      playerSeed: p.playerSeed || derivePlayerSeed(seed, p.name || `P${i + 1}`, i, distinctSeeds),
+    }));
     return {
       ...(obj as unknown as SoulLinkRun),
+      mode,
+      distinctSeeds,
+      players,
       badgesEarned: Number(obj.badgesEarned) || 0,
       duels: Array.isArray(obj.duels) ? (obj.duels as DuelRecord[]) : [],
     };
   }
-  // Legacy format had `dualocke: boolean` and flat `species/nickname/level/partnerSpecies`
   if (Array.isArray(obj.encounters)) {
     const isDual = Boolean(obj.dualocke);
+    const mode: RunMode = isDual ? 'soullink' : 'solo';
+    const seed = String(obj.seed || '');
     const players: LockePlayer[] = isDual
       ? [
-          { id: 'p1', name: 'Jugador 1', color: PLAYER_COLORS[0] },
-          { id: 'p2', name: 'Jugador 2', color: PLAYER_COLORS[1] },
+          { id: 'p1', name: 'Jugador 1', color: PLAYER_COLORS[0], teamId: 'coop', teamName: 'Cooperativo', playerSeed: derivePlayerSeed(seed, 'Jugador 1', 0, true) },
+          { id: 'p2', name: 'Jugador 2', color: PLAYER_COLORS[1], teamId: 'coop', teamName: 'Cooperativo', playerSeed: derivePlayerSeed(seed, 'Jugador 2', 1, true) },
         ]
-      : [{ id: 'p1', name: 'Jugador 1', color: PLAYER_COLORS[0] }];
+      : [{ id: 'p1', name: 'Jugador 1', color: PLAYER_COLORS[0], teamId: 'p1', teamName: 'Jugador 1', playerSeed: seed }];
     const encs = (obj.encounters as Record<string, unknown>[]).map((e, i) => ({
       id: String(e.id || `m_${i}`),
       route: String(e.route || `Ruta ${i + 1}`),
       status: (e.status as EncounterStatus) || 'pending',
+      teamStatuses: {},
       slots: isDual
         ? [
-            {
-              playerId: 'p1',
-              species: String(e.species || ''),
-              nickname: String(e.nickname || ''),
-              level: Number(e.level) || 5,
-            },
-            {
-              playerId: 'p2',
-              species: String(e.partnerSpecies || ''),
-              nickname: '',
-              level: Number(e.level) || 5,
-            },
+            { playerId: 'p1', species: String(e.species || ''), nickname: String(e.nickname || ''), level: Number(e.level) || 5 },
+            { playerId: 'p2', species: String(e.partnerSpecies || ''), nickname: '', level: Number(e.level) || 5 },
           ]
-        : [
-            {
-              playerId: 'p1',
-              species: String(e.species || ''),
-              nickname: String(e.nickname || ''),
-              level: Number(e.level) || 5,
-            },
-          ],
+        : [{ playerId: 'p1', species: String(e.species || ''), nickname: String(e.nickname || ''), level: Number(e.level) || 5 }],
     }));
     return {
       id: String(obj.id || Math.random().toString(36).slice(2, 10)),
       name: String(obj.name || 'Mi Locke'),
+      mode,
+      distinctSeeds: true,
       gameId: String(obj.gameId || 'platinum'),
-      seed: String(obj.seed || ''),
+      seed,
       createdAt: String(obj.createdAt || new Date().toLocaleDateString('es-CL')),
       badgesEarned: 0,
       players,
@@ -220,12 +362,7 @@ export interface ParsedShowdownReplay {
   fainted: { side: 'p1' | 'p2'; mon: string }[];
 }
 
-/**
- * Parses a pasted Pokémon Showdown battle log OR downloaded Showdown `.html` replay file!
- * Extracts winner, turn count, fainted Pokémon, and KO MVP automatically.
- */
 export function parseShowdownBattleLog(rawText: string): ParsedShowdownReplay {
-  // If an HTML replay file was dropped, extract the <script type="text/plain" class="battle-log-data"> block
   let logText = rawText;
   const htmlMatch = rawText.match(/<script[^>]*class="battle-log-data"[^>]*>([\s\S]*?)<\/script>/i);
   if (htmlMatch) logText = htmlMatch[1];
@@ -261,9 +398,7 @@ export function parseShowdownBattleLog(rawText: string): ParsedShowdownReplay {
         fainted.push({ side, mon: faintedMon });
         const oppSide: 'p1' | 'p2' = side === 'p1' ? 'p2' : 'p1';
         const killer = activeBySide[oppSide];
-        if (killer) {
-          koCounts.set(killer, (koCounts.get(killer) || 0) + 1);
-        }
+        if (killer) koCounts.set(killer, (koCounts.get(killer) || 0) + 1);
       }
     } else if (cmd === 'win' && parts[2]) {
       winner = parts[2].trim();
