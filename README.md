@@ -8,7 +8,8 @@ Requisito previo: **Node.js 20+** ([nodejs.org](https://nodejs.org)).
 
 1. Descarga el `.zip` del repositorio (o haz `git clone`) y descomprímelo.
 2. Haz **doble clic en `Iniciar_PokeRandomizer.bat`** (o ejecuta `powershell -ExecutionPolicy Bypass -File .\setup.ps1`).
-   * En la primera ejecución se instalan automáticamente las dependencias de Node, **UPR-FVX v1.6.4** (con Java 25 portable) y **`xdelta3.exe`**, se compila la interfaz y se abre `http://localhost:4173`.
+   * En la primera ejecución se instalan automáticamente las dependencias de Node, **UPR-FVX v1.6.4** (con Java 25 portable) y **`xdelta3.exe`**, se crea un **acceso directo `PokeRandomizer Studio` con icono en tu Escritorio y Menú Inicio**, y se abre en **ventana nativa de escritorio** (sin barras de navegador).
+   * Si algún día mueves la carpeta, ejecuta `Crear_Acceso_Directo.bat` para actualizar el acceso directo.
 
 ## Cómo usarlo
 

@@ -68,9 +68,16 @@ try {
   npm run test:engine
   if ($LASTEXITCODE -ne 0) { throw "npm run test:engine fallo." }
 
+  # 5. Crear acceso directo en Escritorio y Menu Inicio con icono personalizado
+  $shortcutScript = Join-Path $root 'scripts\create-shortcut.ps1'
+  if (Test-Path $shortcutScript) {
+    Write-Host "`n[5/5] Creando acceso directo con icono en el Escritorio y Menu Inicio..." -ForegroundColor Cyan
+    & $shortcutScript
+  }
+
   Write-Host "`n================================================================" -ForegroundColor Green
-  Write-Host "  PokeRandomizer Studio v2 LISTO!" -ForegroundColor Green
-  Write-Host "  Haz doble clic en Iniciar_PokeRandomizer.bat (o: npm run server)" -ForegroundColor Green
+  Write-Host "  PokeRandomizer Studio v2.5 LISTO!" -ForegroundColor Green
+  Write-Host "  Abre el icono 'PokeRandomizer Studio' en tu Escritorio (o Iniciar_PokeRandomizer.bat)" -ForegroundColor Green
   Write-Host "================================================================`n" -ForegroundColor Green
 } finally {
   Pop-Location
