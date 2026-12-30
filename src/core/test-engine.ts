@@ -1,0 +1,294 @@
+// Comprehensive verification suite for PokeRandomizer Studio v2 (BLZ, NARC, Offline DS Engine, UPR-FVX Encoder, Showdown, Level Caps, IPS Patcher)
+import assert from 'node:assert/strict';
+import { blzDecode, blzEncode } from './nds/blz';
+import { crc16, crc32 } from './nds/crc16';
+import { NARCArchive } from './nds/narc';
+import { NDSRom, hexToBytes, readU16LE, writeU16LE, writeU32LE } from './nds/ndsRom';
+import { applyRomPatch } from './patcher/romPatcher';
+import { MOVE_COUNT, POKEMON_COUNT } from './platinum/data';
+import { inspectPlatinumRom, randomizePlatinumOffline } from './platinum/randomizer';
+import { PT_FRIENDSHIP_EVO_PREFIX, PT_TM_DATA_PREFIX } from './platinum/romConfig';
+import { computeAdjustedCap } from './universal/levelCaps';
+import { DEFAULT_UNIVERSAL_SETTINGS, UNIVERSAL_PRESETS, decodeUniversalCode, encodeUniversalCode } from './universal/settings';
+import { createEmptyMon, formatTeamToShowdown, parseSpoilerLogForShowdown } from './universal/showdown';
+import { encodeToUprFvxSettingsString } from './universal/uprFvxEncoder';
+
+function testBlzAndNarc() {
+  const raw = new Uint8Array(64 * 1024);
+  for (let i = 0; i < raw.length; i++) raw[i] = i % 17 === 0 ? (i * 31) & 0xff : i % 64;
+  assert.deepEqual(blzDecode(blzEncode(raw, false)), raw);
+  assert.deepEqual(blzDecode(blzEncode(raw, true)), raw);
+
+  const narc = new NARCArchive();
+  narc.files.push(new Uint8Array([1, 2, 3, 4, 5]), new Uint8Array([10, 20, 30]));
+  const parsed = new NARCArchive(narc.toBytes());
+  assert.equal(parsed.files.length, 2);
+  assert.deepEqual(parsed.files[0], new Uint8Array([1, 2, 3, 4, 5]));
+  console.log('✓ BLZ & NARC round-trips passed');
+}
+
+function testUniversalSettingsAndEncoder() {
+  const s = {
+    ...DEFAULT_UNIVERSAL_SETTINGS,
+    seed: 'UNIVERSAL-2026',
+    trainersLevelModifierPct: 13, // step 1% check!
+    wildLevelModifierPct: -7,
+    banWonderGuard: true,
+    banNegativeAbilities: false, // only Wonder Guard banned
+    trainersBossExtraPokemon: 2,
+    evosMakeEasier: true,
+    evosEasierMaxLevel: 40,
+    shopsAddCheapRareCandies: true,
+    shopsSecondaryMode: 'random_100' as const,
+  };
+  const code = encodeUniversalCode(s);
+  assert.ok(code.startsWith('PRS2-'));
+  assert.deepEqual(decodeUniversalCode(code), s);
+
+  const fvxStr = encodeToUprFvxSettingsString(s, 'TestGame', 6);
+  assert.ok(fvxStr.startsWith('430'), 'UPR-FVX v1.6.4 version prefix must be 430');
+
+  // Verify level cap calculator
+  assert.equal(computeAdjustedCap(14, 13), 16);
+  assert.equal(computeAdjustedCap(50, 1), 51);
+  console.log('✓ Universal Settings, PRS2 codec, UPR-FVX encoder & Level Caps passed');
+}
+
+function testShowdownExporter() {
+  const log = `NUM|NAME|TYPE|HP|ATK|DEF|SPE|SPA|SPD|ABILITY1|ABILITY2
+445|Garchomp|Dragon/Ground|108|130|95|102|80|85|Speed Boost|Intimidate
+445 Garchomp ->
+Level 1 : Dragon Claw
+Level 10 : Earthquake
+Level 20 : Swords Dance
+Level 30 : Protect
+`;
+  const map = parseSpoilerLogForShowdown(log);
+  const g = map.get('garchomp');
+  assert.ok(g, 'Should parse Garchomp from spoiler log');
+  assert.equal(g.abilities[0], 'Speed Boost');
+  assert.equal(g.moves.length, 4);
+
+  const mon = createEmptyMon('Garchomp', 50);
+  mon.ability = g.abilities[0];
+  const paste = formatTeamToShowdown([mon]);
+  assert.ok(paste.includes('Ability: Speed Boost'));
+  assert.ok(paste.includes('- Earthquake'));
+  console.log('✓ Showdown Exporter & Spoiler Log parser passed');
+}
+
+function buildSyntheticPlatinumRom(): Uint8Array {
+  const personal = new NARCArchive();
+  personal.files.push(new Uint8Array(44));
+  for (let i = 1; i <= POKEMON_COUNT + 14; i++) {
+    const b = new Uint8Array(44);
+    b[0] = 60 + (i % 50); b[1] = 55 + (i % 60); b[2] = 50 + (i % 55);
+    b[3] = 50 + (i % 65); b[4] = 55 + (i % 60); b[5] = 50 + (i % 55);
+    b[6] = i % 9 === 0 ? 0x0a : i % 8; b[7] = b[6];
+    b[22] = 1 + (i % 100);
+    personal.files.push(b);
+  }
+  const evos = new NARCArchive();
+  evos.files.push(new Uint8Array(44));
+  for (let i = 1; i <= POKEMON_COUNT; i++) {
+    const b = new Uint8Array(44);
+    if (i === 64) { writeU16LE(b, 0, 5); writeU16LE(b, 4, 65); }
+    else if (i === 444) { writeU16LE(b, 0, 4); writeU16LE(b, 2, 48); writeU16LE(b, 4, 445); } // Gabite -> Garchomp Lv 48 (should lower to 40!)
+    else if ([1, 2, 4, 5, 7, 8, 387, 388, 390, 391, 393, 394].includes(i)) {
+      writeU16LE(b, 0, 4); writeU16LE(b, 2, 16); writeU16LE(b, 4, i + 1);
+    }
+    evos.files.push(b);
+  }
+  const moves = new NARCArchive();
+  moves.files.push(new Uint8Array(16));
+  for (let i = 1; i <= MOVE_COUNT; i++) {
+    const b = new Uint8Array(16);
+    b[2] = i % 3; b[3] = b[2] === 2 ? 0 : 40 + ((i * 5) % 80); b[4] = i % 8; b[5] = 95; b[6] = 20;
+    moves.files.push(b);
+  }
+  const learnsets = new NARCArchive();
+  learnsets.files.push(new Uint8Array([0xff, 0xff, 0, 0]));
+  for (let i = 1; i <= POKEMON_COUNT + 14; i++) {
+    const b = new Uint8Array(12);
+    b[0] = 33; b[1] = 2; b[2] = 52; b[3] = 14; b[4] = 0xff; b[5] = 0xff;
+    learnsets.files.push(b);
+  }
+  const wilds = new NARCArchive();
+  for (let a = 0; a < 4; a++) {
+    const b = new Uint8Array(424);
+    writeU32LE(b, 0, 30);
+    for (let s = 0; s < 12; s++) { writeU32LE(b, 4 + s * 8, 10); writeU32LE(b, 8 + s * 8, 1 + s); }
+    wilds.files.push(b);
+  }
+  const extraEnc = new NARCArchive();
+  for (let i = 0; i < 12; i++) extraEnc.files.push(new Uint8Array(128));
+  const trData = new NARCArchive();
+  const trPoke = new NARCArchive();
+  trData.files.push(new Uint8Array(20));
+  trPoke.files.push(new Uint8Array(8));
+  for (let i = 1; i <= 0x150; i++) {
+    const td = new Uint8Array(20);
+    td[0] = 0;
+    // Give Cynthia (0x10b) 5 Pokemon so +2 extra MUST cap strictly at 6!
+    const count = i === 0x10b ? 5 : 2;
+    td[3] = count;
+    trData.files.push(td);
+    const tp = new Uint8Array(8 * count);
+    for (let p = 0; p < count; p++) {
+      writeU16LE(tp, p * 8 + 2, i === 0x10b ? 62 : 14);
+      writeU16LE(tp, p * 8 + 4, 1 + p);
+    }
+    trPoke.files.push(tp);
+  }
+  const scripts = new NARCArchive();
+  for (let i = 0; i < 450; i++) scripts.files.push(new Uint8Array(0x100));
+
+  const arm9 = new Uint8Array(0x100000);
+  arm9.set(hexToBytes(PT_TM_DATA_PREFIX), 0x5000);
+  for (let t = 0; t < 100; t++) writeU16LE(arm9, 0x5000 + 8 + t * 2, 1 + t);
+  arm9.set(hexToBytes(PT_FRIENDSHIP_EVO_PREFIX), 0x8000);
+  arm9[0x8000] = 220; arm9[0x8022] = 220; arm9[0x8044] = 220;
+  arm9[arm9.length - 1] = 0xaa;
+
+  const ovlCount = 79;
+  const ovls: Uint8Array[] = [];
+  for (let o = 0; o < ovlCount; o++) {
+    if (o === 5) ovls.push(new Uint8Array(0x32000));
+    else if (o === 78) {
+      const b = new Uint8Array(0x2000);
+      writeU16LE(b, 0x1bc0, 387); writeU16LE(b, 0x1bc4, 390); writeU16LE(b, 0x1bc8, 393);
+      ovls.push(b);
+    } else ovls.push(new Uint8Array(64));
+  }
+
+  const namedFiles = [
+    { path: 'fielddata/encountdata/pl_enc_data.narc', data: wilds.toBytes() },
+    { path: 'arc/encdata_ex.narc', data: extraEnc.toBytes() },
+    { path: 'poketool/personal/pl_personal.narc', data: personal.toBytes() },
+    { path: 'poketool/personal/evo.narc', data: evos.toBytes() },
+    { path: 'poketool/personal/wotbl.narc', data: learnsets.toBytes() },
+    { path: 'poketool/waza/pl_waza_tbl.narc', data: moves.toBytes() },
+    { path: 'poketool/trainer/trdata.narc', data: trData.toBytes() },
+    { path: 'poketool/trainer/trpoke.narc', data: trPoke.toBytes() },
+    { path: 'fielddata/script/scr_seq.narc', data: scripts.toBytes() },
+  ];
+
+  interface DirNode { id: number; parentId: number; subDirs: Map<string, DirNode>; files: { name: string; fid: number }[]; }
+  const root: DirNode = { id: 0xf000, parentId: 0, subDirs: new Map(), files: [] };
+  const allDirs: DirNode[] = [root];
+  let nextFid = ovlCount;
+  const rawById = new Map<number, Uint8Array>();
+  for (let o = 0; o < ovlCount; o++) rawById.set(o, ovls[o]);
+  for (const nf of namedFiles) {
+    const parts = nf.path.split('/'); const fname = parts.pop()!;
+    let cur = root;
+    for (const p of parts) {
+      let n = cur.subDirs.get(p);
+      if (!n) { n = { id: 0xf000 + allDirs.length, parentId: cur.id, subDirs: new Map(), files: [] }; allDirs.push(n); cur.subDirs.set(p, n); }
+      cur = n;
+    }
+    const fid = nextFid++; cur.files.push({ name: fname, fid }); rawById.set(fid, nf.data);
+  }
+  let rf = ovlCount;
+  const dataById = new Map<number, Uint8Array>();
+  for (let o = 0; o < ovlCount; o++) dataById.set(o, ovls[o]);
+  const firstFid = new Map<number, number>();
+  for (const d of allDirs) {
+    firstFid.set(d.id, rf);
+    for (const f of d.files) { dataById.set(rf, rawById.get(f.fid)!); f.fid = rf++; }
+  }
+  const subTables: Uint8Array[] = [];
+  for (const d of allDirs) {
+    const bytes: number[] = [];
+    for (const [name, child] of d.subDirs.entries()) {
+      bytes.push(0x80 | name.length); for (let i = 0; i < name.length; i++) bytes.push(name.charCodeAt(i));
+      bytes.push(child.id & 0xff, (child.id >>> 8) & 0xff);
+    }
+    for (const f of d.files) { bytes.push(f.name.length); for (let i = 0; i < f.name.length; i++) bytes.push(f.name.charCodeAt(i)); }
+    bytes.push(0); subTables.push(new Uint8Array(bytes));
+  }
+  let fntTot = allDirs.length * 8;
+  const subOffs: number[] = [];
+  for (const st of subTables) { subOffs.push(fntTot); fntTot += st.length; }
+  const fnt = new Uint8Array(fntTot);
+  for (let i = 0; i < allDirs.length; i++) {
+    writeU32LE(fnt, i * 8, subOffs[i]);
+    writeU16LE(fnt, i * 8 + 4, firstFid.get(allDirs[i].id)!);
+    writeU16LE(fnt, i * 8 + 6, i === 0 ? allDirs.length : allDirs[i].parentId);
+    fnt.set(subTables[i], subOffs[i]);
+  }
+  const align = (v: number) => (v + 0x1ff) & ~0x1ff;
+  const arm9Off = align(0x4000);
+  const ovlOff = arm9Off + arm9.length + 12;
+  const ovlSz = ovlCount * 32;
+  const arm7Off = align(ovlOff + ovlSz);
+  const bannerOff = align(arm7Off + 0x400);
+  const fntOff = align(bannerOff + 0x840);
+  const fatOff = align(fntOff + fnt.length);
+  const fatSz = rf * 8;
+  let cur = fatOff + fatSz;
+  const offs: { s: number; e: number; d: Uint8Array }[] = [];
+  for (let fid = 0; fid < rf; fid++) { const s = align(cur); const d = dataById.get(fid)!; offs.push({ s, e: s + d.length, d }); cur = s + d.length; }
+  const tot = (cur + 3) & ~3;
+  const rom = new Uint8Array(tot);
+  for (let i = 0; i < 12; i++) rom[i] = 'POKEMON PL  '.charCodeAt(i);
+  for (let i = 0; i < 4; i++) rom[0x0c + i] = 'CPUS'.charCodeAt(i);
+  writeU32LE(rom, 0x20, arm9Off); writeU32LE(rom, 0x28, 0x02000000); writeU32LE(rom, 0x2c, arm9.length);
+  writeU32LE(rom, 0x30, arm7Off); writeU32LE(rom, 0x3c, 0x400);
+  writeU32LE(rom, 0x40, fntOff); writeU32LE(rom, 0x44, fnt.length);
+  writeU32LE(rom, 0x48, fatOff); writeU32LE(rom, 0x4c, fatSz);
+  writeU32LE(rom, 0x50, ovlOff); writeU32LE(rom, 0x54, ovlSz);
+  writeU32LE(rom, 0x58, arm7Off + 0x400); writeU32LE(rom, 0x68, bannerOff);
+  writeU32LE(rom, 0x80, tot); writeU32LE(rom, 0x84, 0x4000);
+  writeU16LE(rom, 0x15e, crc16(rom, 0, 0x15e));
+  rom.set(arm9, arm9Off);
+  for (let o = 0; o < ovlCount; o++) { writeU32LE(rom, ovlOff + o * 32, o); writeU32LE(rom, ovlOff + o * 32 + 24, o); }
+  rom.set(fnt, fntOff);
+  for (let fid = 0; fid < rf; fid++) { writeU32LE(rom, fatOff + fid * 8, offs[fid].s); writeU32LE(rom, fatOff + fid * 8 + 4, offs[fid].e); rom.set(offs[fid].d, offs[fid].s); }
+  return rom;
+}
+
+function testOfflineEngineUpgrades() {
+  const rom = buildSyntheticPlatinumRom();
+  const s = {
+    ...UNIVERSAL_PRESETS[1].apply('CAP-CHECK-1'),
+    trainersBossExtraPokemon: 2, // Champion has 5 -> must cap strictly at 6!
+    evosMakeEasier: true,
+    evosEasierMaxLevel: 40,
+    updateMovesToLatest: true,
+  };
+  const out = randomizePlatinumOffline(rom, s, 'Platino.nds');
+  assert.equal(readU16LE(out.romBytes, 0x15e), crc16(out.romBytes, 0, 0x15e));
+  const reopened = new NDSRom(out.romBytes);
+
+  // Verify Champion Cynthia (5 mons + 2 extra) was strictly capped at 6!
+  const trAfter = new NARCArchive(reopened.getFile('poketool/trainer/trdata.narc')!);
+  assert.equal(trAfter.files[0x10b][3], 6, 'Champion with 5 mons + 2 extra MUST be capped at 6!');
+
+  // Verify Gabite -> Garchomp (Lv 48) was lowered to Lv 40!
+  const evoAfter = new NARCArchive(reopened.getFile('poketool/personal/evo.narc')!);
+  assert.equal(readU16LE(evoAfter.files[444], 2), 40, 'Pseudo-legendary evo level should be lowered to 40');
+
+  // Verify Leech Life (move 141) was buffed to 80 BP!
+  const mvAfter = new NARCArchive(reopened.getFile('poketool/waza/pl_waza_tbl.narc')!);
+  assert.equal(mvAfter.files[141][3], 80, 'Leech Life (Chupavidas) must be updated to 80 BP');
+
+  // Verify deterministic CRC32
+  const out2 = randomizePlatinumOffline(rom, s, 'Platino.nds');
+  assert.equal(crc32(out.romBytes), crc32(out2.romBytes));
+  console.log('✓ Offline DS engine v2 upgrades passed (Boss cap=6, Pseudo Lv=40, Leech Life=80BP)');
+}
+
+function testIpsPatcher() {
+  const base = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7]);
+  const patch = new Uint8Array([0x50, 0x41, 0x54, 0x43, 0x48, 0, 0, 2, 0, 2, 0xaa, 0xbb, 0x45, 0x4f, 0x46]);
+  assert.deepEqual(applyRomPatch(base, patch).patchedRom, new Uint8Array([0, 1, 0xaa, 0xbb, 4, 5, 6, 7]));
+  console.log('✓ IPS patcher passed');
+}
+
+testBlzAndNarc();
+testUniversalSettingsAndEncoder();
+testShowdownExporter();
+testOfflineEngineUpgrades();
+testIpsPatcher();
+console.log('ALL V2 TESTS PASSED!');

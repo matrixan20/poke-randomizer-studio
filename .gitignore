@@ -1,0 +1,36 @@
+# Dependencies & Build outputs
+node_modules/
+dist/
+dist-single/
+*.tsbuildinfo
+
+# Downloaded third-party engines & runtime jobs (auto-installed via setup.ps1)
+engine/upr-fvx/
+engine/tools/
+engine/jobs/
+engine/test_out/
+engine/*.zip
+
+# Never commit ROMs, saves, patches or logs
+*.gb
+*.gbc
+*.gba
+*.nds
+*.3ds
+*.cia
+*.cxi
+*.xci
+*.nsp
+*.sav
+*.xdelta
+*.bps
+*.ips
+*.ups
+*.log
+
+# OS / IDE / Env
+.env
+.env.local
+.DS_Store
+Thumbs.db
+.vscode/
