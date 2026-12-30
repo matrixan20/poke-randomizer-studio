@@ -2,10 +2,24 @@ import React, { useMemo, useState } from 'react';
 import { ChevronDown, Info, Minus, Plus, Search } from 'lucide-react';
 import { POKEMON_COUNT, POKEMON_NAMES } from '../core/platinum/data';
 
-export function InfoCallout({ children }: { children: React.ReactNode }) {
+export function InfoCallout({
+  children,
+  tone = 'info',
+}: {
+  children: React.ReactNode;
+  tone?: 'info' | 'success' | 'warning';
+}) {
+  const styles =
+    tone === 'success'
+      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+      : tone === 'warning'
+        ? 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+        : 'border-indigo-500/25 bg-indigo-500/10 text-indigo-200';
+  const iconColor =
+    tone === 'success' ? 'text-emerald-400' : tone === 'warning' ? 'text-amber-400' : 'text-indigo-400';
   return (
-    <div className="flex items-start gap-2 rounded-xl border border-indigo-500/25 bg-indigo-500/10 px-3 py-2.5 text-xs text-indigo-200 leading-relaxed">
-      <Info className="h-4 w-4 shrink-0 mt-0.5 text-indigo-400" />
+    <div className={`flex items-start gap-2 rounded-xl border px-3 py-2.5 text-xs leading-relaxed ${styles}`}>
+      <Info className={`h-4 w-4 shrink-0 mt-0.5 ${iconColor}`} />
       <div>{children}</div>
     </div>
   );

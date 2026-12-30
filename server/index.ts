@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { applyRomPatch } from '../src/core/patcher/romPatcher';
 import { hashSeed } from '../src/core/platinum/rng';
+import { generateAntiSpoilerGuideHtml, parseGuideFromLog } from '../src/core/universal/guideGenerator';
 import { UniversalSettings } from '../src/core/universal/settings';
 import { encodeToUprFvxSettingsString } from '../src/core/universal/uprFvxEncoder';
 
@@ -37,6 +38,8 @@ interface JobRecord {
   romFileName?: string;
   logPath?: string;
   logFileName?: string;
+  guidePath?: string;
+  guideFileName?: string;
   patchedPath?: string;
   patchedFileName?: string;
   createdAt: number;
@@ -290,11 +293,24 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
-      // Locate log file
+      // Locate log file & build Anti-Spoiler HTML Guide
       const logCandidates = fs.readdirSync(jobDir).filter((f) => f.endsWith('.log'));
       const logPath = logCandidates.length > 0 ? path.join(jobDir, logCandidates[0]) : undefined;
       const logText = logPath ? fs.readFileSync(logPath, 'utf8') : '';
       const parsed = parseUprLog(logText);
+
+      const guideData = parseGuideFromLog(logText, {
+        gameName: baseNoExt,
+        seed: settings.seed,
+        settings,
+        levelCaps: parsed.levelCaps,
+        starters: parsed.starters,
+        appliedTweaks: parsed.appliedTweaks,
+      });
+      const guideHtml = generateAntiSpoilerGuideHtml(guideData);
+      const guideFileName = `Guia_${baseNoExt}_RAND_${safeSeed}.html`;
+      const guidePath = path.join(jobDir, guideFileName);
+      fs.writeFileSync(guidePath, guideHtml, 'utf8');
 
       // Clean up original input file to save disk space
       try { fs.unlinkSync(inPath); } catch { /* ignore */ }
@@ -306,6 +322,8 @@ const server = http.createServer(async (req, res) => {
         romFileName: finalFileName,
         logPath,
         logFileName: `${baseNoExt}_RAND_${safeSeed}_SPOILER.txt`,
+        guidePath,
+        guideFileName,
         createdAt: Date.now(),
       });
 
@@ -316,6 +334,8 @@ const server = http.createServer(async (req, res) => {
         elapsedMs: Date.now() - t0,
         downloadUrl: `/api/download/${jobId}/rom`,
         logUrl: logPath ? `/api/download/${jobId}/log` : null,
+        guideUrl: `/api/download/${jobId}/guide`,
+        evolutionChangesCount: guideData.evolutionChanges.length,
         seed: settings.seed,
         starters: parsed.starters,
         levelCaps: parsed.levelCaps,
@@ -412,17 +432,35 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const filePath =
-        kind === 'log' ? job.logPath : kind === 'patched' ? job.patchedPath : job.romPath;
+        kind === 'log'
+          ? job.logPath
+          : kind === 'guide'
+            ? job.guidePath
+            : kind === 'patched'
+              ? job.patchedPath
+              : job.romPath;
       const fileName =
-        kind === 'log' ? job.logFileName : kind === 'patched' ? job.patchedFileName : job.romFileName;
+        kind === 'log'
+          ? job.logFileName
+          : kind === 'guide'
+            ? job.guideFileName
+            : kind === 'patched'
+              ? job.patchedFileName
+              : job.romFileName;
       if (!filePath || !fs.existsSync(filePath)) {
         res.writeHead(404);
         res.end('Archivo no disponible');
         return;
       }
       const stat = fs.statSync(filePath);
+      const contentType =
+        kind === 'log'
+          ? 'text/plain; charset=utf-8'
+          : kind === 'guide'
+            ? 'text/html; charset=utf-8'
+            : 'application/octet-stream';
       res.writeHead(200, {
-        'Content-Type': kind === 'log' ? 'text/plain; charset=utf-8' : 'application/octet-stream',
+        'Content-Type': contentType,
         'Content-Length': stat.size,
         'Content-Disposition': `attachment; filename="${fileName}"`,
         'Access-Control-Allow-Origin': '*',

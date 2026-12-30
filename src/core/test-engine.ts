@@ -8,7 +8,15 @@ import { applyRomPatch } from './patcher/romPatcher';
 import { MOVE_COUNT, POKEMON_COUNT } from './platinum/data';
 import { inspectPlatinumRom, randomizePlatinumOffline } from './platinum/randomizer';
 import { PT_FRIENDSHIP_EVO_PREFIX, PT_TM_DATA_PREFIX } from './platinum/romConfig';
+import { generateAntiSpoilerGuideHtml, parseGuideFromLog } from './universal/guideGenerator';
 import { computeAdjustedCap } from './universal/levelCaps';
+import { LOCKE_GAME_PRESETS } from './universal/lockeRoutes';
+import {
+  buildTestPk4,
+  buildTestPk5,
+  buildTestPk67,
+  parsePokemonSaveFile,
+} from './universal/saveParser';
 import { DEFAULT_UNIVERSAL_SETTINGS, UNIVERSAL_PRESETS, decodeUniversalCode, encodeUniversalCode } from './universal/settings';
 import { createEmptyMon, formatTeamToShowdown, parseSpoilerLogForShowdown } from './universal/showdown';
 import { encodeToUprFvxSettingsString } from './universal/uprFvxEncoder';
@@ -286,9 +294,199 @@ function testIpsPatcher() {
   console.log('✓ IPS patcher passed');
 }
 
+function testAntiSpoilerGuideGenerator() {
+  const sampleLog = `
+--Removing Impossible Evolutions-- {RMEV}
+Haunter now evolves into Gengar at level 37
+Scyther now evolves into Scizor when leveled up holding Metal Coat
+--Condensed Level Evolutions-- {CDEV}
+Gabite -> Garchomp: Level 40 (was: 48)
+(Level Caps) {LVLC}
+Roark - Level Cap: 15
+Cynthia - Level Cap: 68
+(Starter Pokemon) {SRPK}
+Set starter 1 to Garchomp
+Set starter 2 to Lucario
+Set starter 3 to Rotom
+(Trainers) {TRPK}
+#1 Cynthia: Garchomp Lv68, Spiritomb Lv65
+`;
+  const s = { ...DEFAULT_UNIVERSAL_SETTINGS, seed: 'GUIDE-2026', shopsAddCheapRareCandies: true };
+  const parsed = parseGuideFromLog(sampleLog, { gameName: 'Pokemon Platinum', seed: 'GUIDE-2026', settings: s });
+  assert.equal(parsed.evolutionChanges.length, 3, 'Should parse all 3 evolution changes');
+  assert.equal(parsed.evolutionChanges[0].from, 'Haunter');
+  assert.equal(parsed.evolutionChanges[0].to, 'Gengar');
+  assert.ok(parsed.evolutionChanges[0].method.includes('Nivel 37'));
+  assert.equal(parsed.levelCaps.length, 2);
+  assert.equal(parsed.levelCaps[1].cap, 68);
+  assert.ok(parsed.qolSummary.some((q) => q.includes('Carameloraros')));
+  assert.ok(parsed.spoilerSections.some((sec) => sec.id === 'TRPK'));
+
+  const html = generateAntiSpoilerGuideHtml(parsed);
+  assert.ok(html.includes('Modo Sin Spoilers Activo'));
+  assert.ok(html.includes('Revelar Spoilers'));
+  assert.ok(html.includes('GUIDE-2026'));
+  assert.ok(html.includes('PRS2-'));
+  console.log('✓ Anti-Spoiler HTML Guide parser & generator passed');
+}
+
+function testGen3To7SaveParsers() {
+  // 1) Gen 4 Platinum (.sav 512 KB) + DeSmuME .dsv (512 KB + 122 bytes footer), active Slot B > Slot A
+  const sav4 = new Uint8Array(0x80000 + 122);
+  const dv4 = new DataView(sav4.buffer);
+  // Slot A (older saveCount = 5)
+  dv4.setUint32(0xcf2c - 0x14 + 0x00, 5, true);
+  dv4.setUint32(0xcf2c - 0x14 + 0x08, 0xcf2c, true);
+  // Slot B (newer saveCount = 12) at 0x40000
+  dv4.setUint32(0x40000 + 0xcf2c - 0x14 + 0x00, 12, true);
+  dv4.setUint32(0x40000 + 0xcf2c - 0x14 + 0x08, 0xcf2c, true);
+  sav4[0x40000 + 0x9c] = 1; // 1 mon in party
+  // PID chosen so ((PID >> 13) & 31) % 24 = 17 (non-trivial block shuffle CDBA!)
+  const pk4 = buildTestPk4({
+    pid: 0x00022003, // sv = ((0x22003 >>> 13) & 31) = 17; nature = pid % 25 = 13 (Jolly!)
+    speciesId: 445, // Garchomp
+    itemId: 234, // Leftovers
+    abilityId: 22, // Intimidate
+    level: 58,
+    moveIds: [89, 337, 14, 182], // Earthquake, Dragon Claw, Swords Dance, Protect
+    evs: [4, 252, 0, 252, 0, 0],
+    ivs: [31, 31, 30, 31, 20, 31],
+  });
+  sav4.set(pk4, 0x40000 + 0xa0);
+  const res4 = parsePokemonSaveFile(sav4);
+  assert.equal(res4.generation, 4);
+  assert.equal(res4.party.length, 1);
+  assert.equal(res4.party[0].species, 'Garchomp');
+  assert.equal(res4.party[0].item, 'Leftovers');
+  assert.equal(res4.party[0].ability, 'Intimidate');
+  assert.equal(res4.party[0].level, 58);
+  assert.deepEqual(res4.party[0].moves, ['Earthquake', 'Dragon Claw', 'Swords Dance', 'Protect']);
+  assert.equal(res4.party[0].evs.atk, 252);
+  assert.equal(res4.party[0].evs.spe, 252);
+  assert.equal(res4.party[0].ivs.spa, 20);
+
+  // 2) Gen 5 Black 2 / Boundless Black 2 (.sav 512 KB)
+  const sav5 = new Uint8Array(0x80000);
+  sav5[0x18e00 + 4] = 1;
+  const pk5 = buildTestPk5({
+    pid: 0x13579bdf,
+    speciesId: 448, // Lucario
+    itemId: 270, // Life Orb
+    abilityId: 154, // Justified
+    natureIdx: 13, // Jolly
+    level: 64,
+    moveIds: [370, 396, 14, 418], // Close Combat, Aura Sphere, Swords Dance, Bullet Punch
+    evs: [0, 252, 0, 252, 4, 0],
+    ivs: [31, 31, 31, 31, 31, 31],
+  });
+  sav5.set(pk5, 0x18e00 + 8);
+  const res5 = parsePokemonSaveFile(sav5);
+  assert.equal(res5.generation, 5);
+  assert.equal(res5.party[0].species, 'Lucario');
+  assert.equal(res5.party[0].item, 'Life Orb');
+  assert.equal(res5.party[0].nature, 'Jolly');
+  assert.equal(res5.party[0].level, 64);
+
+  // 3) Gen 6 ORAS & Gen 7 USUM (`main` saves)
+  const sav6 = new Uint8Array(0x76000);
+  sav6[0x14818] = 1;
+  sav6.set(
+    buildTestPk67({
+      ec: 0x0a0b0c0d,
+      pid: 0x11223344,
+      speciesId: 254, // Sceptile
+      itemId: 234, // Leftovers
+      abilityId: 65, // Overgrow
+      natureIdx: 10, // Timid
+      level: 50,
+      moveIds: [437, 406, 411, 182], // Leaf Storm, Dragon Pulse, Focus Blast, Protect
+      evs: [0, 0, 0, 252, 252, 4],
+      ivs: [31, 0, 31, 31, 31, 31],
+    }),
+    0x14200
+  );
+  const res6 = parsePokemonSaveFile(sav6);
+  assert.equal(res6.generation, 6);
+  assert.equal(res6.party[0].species, 'Sceptile');
+  assert.equal(res6.party[0].nature, 'Timid');
+  assert.equal(res6.party[0].ivs.atk, 0);
+
+  const sav7 = new Uint8Array(0x6cc00);
+  sav7[0x01c18] = 1;
+  sav7.set(
+    buildTestPk67({
+      ec: 0xdeadbeef,
+      pid: 0x55667788,
+      speciesId: 807, // Zeraora
+      itemId: 270, // Life Orb
+      abilityId: 10, // Volt Absorb
+      natureIdx: 13, // Jolly
+      level: 70,
+      moveIds: [721, 370, 583, 182], // Plasma Fists, Close Combat, Play Rough, Protect
+      evs: [0, 252, 0, 252, 0, 4],
+      ivs: [31, 31, 31, 31, 31, 31],
+    }),
+    0x01600
+  );
+  const res7 = parsePokemonSaveFile(sav7);
+  assert.equal(res7.generation, 7);
+  assert.equal(res7.party[0].species, 'Zeraora');
+  assert.equal(res7.party[0].ability, 'Volt Absorb');
+  assert.equal(res7.party[0].moves[0], 'Plasma Fists');
+
+  // 4) Gen 3 Emerald (.sav 128 KB) with Hoenn internal ID 277 -> Treecko (#252)
+  const sav3 = new Uint8Array(0x20000);
+  const dv3 = new DataView(sav3.buffer);
+  // Write Section 0 & Section 1 in Slot B (0x0E000) with saveIndex = 9
+  const s0 = 0x0e000;
+  dv3.setUint32(s0 + 0x0ac, 0x00000002, true); // Emerald
+  dv3.setUint16(s0 + 0xff4, 0, true);
+  dv3.setUint32(s0 + 0xff8, 0x08012025, true);
+  dv3.setUint32(s0 + 0xffc, 9, true);
+  const s1 = 0x0f000;
+  dv3.setUint16(s1 + 0xff4, 1, true);
+  dv3.setUint32(s1 + 0xff8, 0x08012025, true);
+  dv3.setUint32(s1 + 0xffc, 9, true);
+  sav3[s1 + 0x234] = 1;
+  // Build encrypted PK3 with PID=24 (order 0 = GAEM)
+  const pk3 = new Uint8Array(100);
+  const dp3 = new DataView(pk3.buffer);
+  const pid3 = 24;
+  const otid3 = 0x00010002;
+  dp3.setUint32(0x00, pid3, true);
+  dp3.setUint32(0x04, otid3, true);
+  const sub = new Uint8Array(48);
+  const dsub = new DataView(sub.buffer);
+  dsub.setUint16(0, 277, true); // Treecko internal ID
+  dsub.setUint16(2, 200, true); // Leftovers G3 ID
+  dsub.setUint16(12, 348, true); // Leaf Blade
+  dsub.setUint32(36 + 4, 31 | (31 << 5) | (31 << 10) | (31 << 15) | (31 << 20) | (31 << 25), true);
+  let sum3 = 0;
+  for (let i = 0; i < 48; i += 2) sum3 = (sum3 + dsub.getUint16(i, true)) & 0xffff;
+  dp3.setUint16(0x1c, sum3, true);
+  const key3 = (pid3 ^ otid3) >>> 0;
+  for (let i = 0; i < 48; i += 4) dp3.setUint32(0x20 + i, (dsub.getUint32(i, true) ^ key3) >>> 0, true);
+  pk3[0x54] = 36;
+  sav3.set(pk3, s1 + 0x238);
+  const res3 = parsePokemonSaveFile(sav3);
+  assert.equal(res3.generation, 3);
+  assert.equal(res3.party[0].species, 'Treecko');
+  assert.equal(res3.party[0].item, 'Leftovers');
+  assert.equal(res3.party[0].moves[0], 'Leaf Blade');
+  assert.equal(res3.party[0].level, 36);
+
+  // Verify Locke route presets
+  assert.ok(LOCKE_GAME_PRESETS.length >= 7);
+  for (const g of LOCKE_GAME_PRESETS) assert.ok(g.routes.length >= 25);
+
+  console.log('✓ Gen 3–7 .sav/.dsv/main binary save parsers & Locke Tracker presets passed');
+}
+
 testBlzAndNarc();
 testUniversalSettingsAndEncoder();
 testShowdownExporter();
 testOfflineEngineUpgrades();
 testIpsPatcher();
-console.log('ALL V2 TESTS PASSED!');
+testAntiSpoilerGuideGenerator();
+testGen3To7SaveParsers();
+console.log('ALL V2.1 TESTS PASSED!');

@@ -25,27 +25,20 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
   ```
   Genera `dist-single/index.html`, que puedes copiar al celular y abrir en Chrome sin servidor ni internet.
 
-## Funcionalidades actuales (v2 — Gen 1 a Gen 7)
+## Funcionalidades actuales (v2.1 — Gen 1 a Gen 7)
 
-1. **Randomizer Universal (Gen 1–7):**
+1. **Randomizer Universal (Gen 1–7) + Guía Anti-Spoiler HTML:**
    * Auto-detección de ROM (`.gb`, `.gbc`, `.gba`, `.nds`, `.3ds`, `.cia`, `.cxi`), presets de 1 clic y código **`PRS2-...`** compartible por WhatsApp.
-   * Escalado de niveles paso **`1%`** (`-50%` a `+100%`).
-   * Baneo independiente de **Superguarda (*Wonder Guard*)** sin tocar *Ausente* ni *Inicio Lento*.
-   * **Evoluciones facilitadas** (pseudolegendarios a Nv. 40, quita evoluciones imposibles por intercambio/ubicación/felicidad excesiva).
-   * **Tiendas:** agrega **Carameloraro a 10₽** en la tienda principal + segundo vendedor **100% aleatorio**.
-   * **Entrenadores Jefes:** `+1` a `+5` Pokémon extra con **tope estricto de 6**.
-   * **Megas (Gen 6–7):** habilidades de Mega aleatorias, Megas en entrenadores/estáticos.
-   * **Calidad de vida:** MTs infinitas, MOs olvidables, ataques/stats actualizados a última generación (ej. *Chupavidas* 80 BP), textos instantáneos, tutorial de captura aleatorio, Sin EVs, paletas, tabla de tipos, salida **3DS LayeredFS `.zip`** y **Spoiler Log `.txt`**.
+   * Escalado de niveles paso **`1%`** (`-50%` a `+100%`), baneo independiente de **Superguarda (*Wonder Guard*)**, **evoluciones facilitadas** (pseudolegendarios a Nv. 40), **Carameloraro a 10₽** en tienda principal + segundo vendedor 100% aleatorio, jefes hasta `+5` (tope estricto 6), Megas (Gen 6–7), MTs infinitas, MOs olvidables, ataques/stats actualizados (*Chupavidas* 80 BP), salida **3DS LayeredFS `.zip`** y **Spoiler Log `.txt`**.
+   * **📘 Guía de Partida Anti-Spoiler (`Guia_<Juego>_<Semilla>.html`):** archivo web 100% offline con **buscador instantáneo de evoluciones modificadas** (sin spoilear jefes ni rutas), Level Caps interactivos con checklist, resumen de reglas/QoL y zona de spoilers protegida tras botón de confirmación.
 2. **Level Caps:** extrae los caps exactos (`{LVLC}`) del Spoiler Log de tu ROM (o los recalcula por juego con tu `%` de entrenadores) + validador antitrampas para tu equipo de 6.
-3. **Exportador a Pokémon Showdown:** lee tu Spoiler Log o arma tu equipo de 6 y copia en 1 clic en formato válido para Duals/Showdown.
-4. **Mods y Parcheador:** parcheador nativo **`.xdelta` (`xdelta3`) + `.bps` + `.ips`** + catálogo curado de mods (Gen 3–7).
+3. **Tracker de Locke / Dualocke:** listas de rutas precargadas para Gen 3–7, estados (`Equipo`, `PC`, `Caído 💀`, `Fallado`, `Dupes`), modo **Dualocke** (vínculo del amigo), alertas automáticas contra el Level Cap actual, sincronización desde `.sav`, respaldo `.json` y envío en 1 clic a Showdown.
+4. **Exportador a Pokémon Showdown + Importador de `.sav` / `.dsv` / `main`:** arrastra tu partida guardada real de emulador (GBA Gen 3, NDS Gen 4/5 melonDS/DeSmuME/Lemuroid, 3DS Gen 6/7 Citra/Azahar) para leer tu equipo vivo con IVs, EVs, naturaleza, habilidad, objeto y movimientos listos para copiar a Showdown.
+5. **Mods y Parcheador:** parcheador nativo **`.xdelta` (`xdelta3`) + `.bps` + `.ips`** + catálogo curado de mods (Gen 3–7).
 
 ## Roadmap — Fase 2 (en preparación)
 
-* **Gen 8 Switch (Pokémon Espada / Escudo):** integración con motor FlatBuffers / `pkNX` leyendo directo desde tu carpeta `romfs`/`exefs` local y generando mods **LayeredFS `.zip`** livianos (para Ryujinx, Eden/Sudachi/Citron y Atmosphère).
-* **Guía de Partida Interactiva Anti-Spoiler (`HTML` + `.txt`):** buscador rápido de evoluciones modificadas, reglas, semilla y Level Caps **sin spoilear** equipos de jefes ni rutas (sección de spoilers bloqueada tras un botón de confirmación).
-* **Importador de `.sav` → Pokémon Showdown:** arrastrar la partida guardada para exportar el equipo real (IVs, EVs, naturaleza, habilidad, objeto y ataques) directo a Showdown para Duals.
-* **Tracker de Locke / Dualocke:** registro de capturas por ruta, vivos/muertos y alertas contra Level Caps.
+* **Gen 8 Switch (Pokémon Espada / Escudo):** integración con motor FlatBuffers / `pkNX` leyendo directo desde tu carpeta `romfs`/`exefs` local y generando mods **LayeredFS `.zip`** livianos (para Ryujinx, Eden/Sudachi/Citron y Atmosphère) + su `.txt` y Guía Anti-Spoiler HTML.
 
 ## Aviso Legal
 

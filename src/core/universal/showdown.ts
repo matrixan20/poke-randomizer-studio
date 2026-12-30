@@ -95,19 +95,22 @@ export function parseSpoilerLogForShowdown(logText: string): Map<string, ParsedS
   const map = new Map<string, ParsedSpoilerEntry>();
   const lines = logText.split(/\r?\n/);
 
-  // 1) Parse UPR-FVX "--Pokemon Base Stats & Types--" table:
-  // NUM|NAME      |TYPE             | HP|ATK|DEF|SPE|SPA|SPD|ABILITY1 |ABILITY2 |...
+  // 1) Parse UPR-FVX {PKST} / "--Pokemon Base Stats & Types--" table:
+  // UPR-FVX v1.6.4 (with BST col): NUM|NAME|TYPE|BST|HP|ATK|DEF|SPA|SPD|SPE|ABILITY1|ABILITY2|ITEM
+  // Classic UPR (no BST col):      NUM|NAME|TYPE|HP|ATK|DEF|SPE|SPA|SPD|ABILITY1|ABILITY2|...
   for (const line of lines) {
     if (!line.includes('|')) continue;
     const cols = line.split('|').map((c) => c.trim());
     if (cols.length >= 10 && /^\d+$/.test(cols[0])) {
       const name = cols[1];
       const types = cols[2];
-      const abilities = [cols[9], cols[10], cols[11]]
-        .filter((a) => a && a !== '-' && a !== '--' && a !== '—');
+      // Detect whether col 9 is numeric (meaning BST column is present -> abilities start at col 10)
+      const abStart = /^\d+$/.test(cols[9] || '') ? 10 : 9;
+      const abilities = [cols[abStart], cols[abStart + 1]]
+        .filter((a) => a && a !== '-' && a !== '--' && a !== '—' && !/^\d+$/.test(a));
       if (name) {
         map.set(name.toLowerCase(), {
-          species: name,
+          species: name === name.toUpperCase() ? name.charAt(0) + name.slice(1).toLowerCase() : name,
           types,
           abilities,
           moves: [],

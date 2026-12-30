@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
-import { Check, Copy, Download, Plus, Swords, Trash2, Upload } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, Copy, Download, HardDriveUpload, Plus, Sparkles, Swords, Trash2, Upload } from 'lucide-react';
+import { parsePokemonSaveFile } from '../core/universal/saveParser';
 import {
   NATURES,
   ShowdownMon,
@@ -12,9 +13,11 @@ import { InfoCallout } from './Controls';
 export function ShowdownTab({
   lastSpoilerText,
   lastStarters,
+  externalTeam,
 }: {
   lastSpoilerText: string;
   lastStarters: string[];
+  externalTeam?: ShowdownMon[] | null;
 }) {
   const [team, setTeam] = useState<ShowdownMon[]>(() => [
     createEmptyMon(lastStarters[0] || 'Lucario', 50),
@@ -22,6 +25,17 @@ export function ShowdownTab({
   ]);
   const [customLog, setCustomLog] = useState<string>('');
   const [copied, setCopied] = useState(false);
+  const [savBanner, setSavBanner] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (externalTeam && externalTeam.length > 0) {
+      setTeam(externalTeam);
+      setSavBanner({
+        ok: true,
+        text: `Equipo vivo de ${externalTeam.length} Pokémon cargado desde el Tracker de Locke.`,
+      });
+    }
+  }, [externalTeam]);
 
   const activeLog = customLog || lastSpoilerText;
   const spoilerMap = useMemo(() => parseSpoilerLogForShowdown(activeLog), [activeLog]);
@@ -46,6 +60,31 @@ export function ShowdownTab({
       ability: entry.abilities[0] || mon.ability,
       moves,
     });
+  };
+
+  const handleImportSave = async (file: File) => {
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const res = parsePokemonSaveFile(bytes);
+      if (res.party.length === 0) {
+        setSavBanner({
+          ok: false,
+          text: `Detectado ${res.gameLabel}, pero no se encontraron Pokémon en el equipo activo.`,
+        });
+        return;
+      }
+      setTeam(res.party);
+      const warnSuffix = res.warnings.length > 0 ? ` · ${res.warnings[0]}` : '';
+      setSavBanner({
+        ok: true,
+        text: `¡Importados ${res.party.length} Pokémon reales desde ${res.gameLabel} (IVs, EVs, Naturaleza, Habilidad, Objeto y Movimientos)!${warnSuffix}`,
+      });
+    } catch (err) {
+      setSavBanner({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Error leyendo la partida guardada.',
+      });
+    }
   };
 
   const handleCopy = async () => {
@@ -75,38 +114,55 @@ export function ShowdownTab({
             <div>
               <h2 className="text-base font-bold text-white">Exportador a Pokémon Showdown (Duals &amp; Versus)</h2>
               <p className="text-xs text-slate-400">
-                Arma tu equipo (hasta 6 Pokémon) con tus habilidades/movimientos randomizados y pégalo directo en Showdown.
+                Importa directo tu partida guardada (<code>.sav</code> / <code>.dsv</code> / <code>main</code> Gen 3–7) o arma tu equipo manual y pégalo en Showdown.
               </p>
             </div>
           </div>
 
-          <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 hover:border-violet-400 px-3 py-2 text-xs font-bold text-slate-200">
-            <Upload className="h-3.5 w-3.5 text-violet-400" />
-            <span>Cargar Spoiler Log (.txt/.log)</span>
-            <input
-              type="file"
-              accept=".txt,.log"
-              className="hidden"
-              onChange={async (e) => {
-                const f = e.target.files?.[0];
-                if (!f) return;
-                setCustomLog(await f.text());
-              }}
-            />
-          </label>
+          <div className="flex flex-wrap gap-2">
+            <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/50 bg-emerald-500/15 hover:bg-emerald-500/25 px-3 py-2 text-xs font-bold text-emerald-200">
+              <HardDriveUpload className="h-3.5 w-3.5" />
+              <span>Importar Partida (.sav / .dsv / main)</span>
+              <input
+                type="file"
+                accept=".sav,.dsv,*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) handleImportSave(f);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+
+            <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 hover:border-violet-400 px-3 py-2 text-xs font-bold text-slate-200">
+              <Upload className="h-3.5 w-3.5 text-violet-400" />
+              <span>Spoiler Log (.txt)</span>
+              <input
+                type="file"
+                accept=".txt,.log"
+                className="hidden"
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  setCustomLog(await f.text());
+                }}
+              />
+            </label>
+          </div>
         </div>
 
+        {savBanner && (
+          <InfoCallout tone={savBanner.ok ? 'success' : 'warning'}>{savBanner.text}</InfoCallout>
+        )}
+
         <InfoCallout>
-          {spoilerMap.size > 0 ? (
+          <strong>Compatible con emuladores reales:</strong> GBA Gen 3 (<code>.sav</code> 128 KB — Esmeralda/Rojo Fuego),
+          NDS Gen 4 y 5 (<code>.sav</code> / <code>.dsv</code> 512 KB de melonDS/DeSmuME/Lemuroid — Platino, Renegade Platinum,
+          HeartGold, Sacred Gold, Black 2, Boundless Black 2) y 3DS Gen 6 y 7 (archivo <code>main</code> de Citra/Azahar/Checkpoint).
+          {spoilerMap.size > 0 && (
             <>
-              <strong>Spoiler Log conectado ({spoilerMap.size} Pokémon leídos):</strong> escribe el nombre de cualquier
-              Pokémon de tu equipo y pulsa <strong>"Autocompletar del Log"</strong> para rellenar su habilidad y ataques
-              randomizados automáticamente.
-            </>
-          ) : (
-            <>
-              Puedes editar manualmente cualquier Pokémon o cargar un archivo <strong>Spoiler Log</strong> de tu partida
-              randomizada para importar habilidades y movimientos automáticamente.
+              {' '}· <strong>Spoiler Log conectado ({spoilerMap.size} Pokémon).</strong>
             </>
           )}
         </InfoCallout>
@@ -115,15 +171,27 @@ export function ShowdownTab({
         <div className="space-y-3">
           {team.map((mon, idx) => {
             const hasSpoiler = spoilerMap.has(mon.species.trim().toLowerCase());
+            const totalEvs = mon.evs.hp + mon.evs.atk + mon.evs.def + mon.evs.spa + mon.evs.spd + mon.evs.spe;
             return (
               <div
                 key={mon.id}
                 className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-extrabold uppercase tracking-wider text-violet-300">
-                    Pokémon #{idx + 1}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-violet-300">
+                      Pokémon #{idx + 1}
+                    </span>
+                    {mon.shiny && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 border border-amber-500/40 px-2 py-0.5 text-[10px] font-bold text-amber-200">
+                        <Sparkles className="h-3 w-3" /> Shiny
+                      </span>
+                    )}
+                    <span className="text-[10px] font-mono text-slate-400">
+                      IVs: {mon.ivs.hp}/{mon.ivs.atk}/{mon.ivs.def}/{mon.ivs.spa}/{mon.ivs.spd}/{mon.ivs.spe}
+                      {totalEvs > 0 && ` · EVs: ${totalEvs}`}
+                    </span>
+                  </div>
                   <div className="flex items-center gap-2">
                     {hasSpoiler && (
                       <button
@@ -179,7 +247,9 @@ export function ShowdownTab({
                         min={1}
                         max={100}
                         value={mon.level}
-                        onChange={(e) => updateMon(mon.id, { level: Math.max(1, Math.min(100, Number(e.target.value) || 50)) })}
+                        onChange={(e) =>
+                          updateMon(mon.id, { level: Math.max(1, Math.min(100, Number(e.target.value) || 50)) })
+                        }
                         className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white outline-none"
                       />
                     </div>
@@ -191,7 +261,9 @@ export function ShowdownTab({
                         className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-1.5 text-xs text-white outline-none"
                       >
                         {NATURES.map((n) => (
-                          <option key={n} value={n}>{n}</option>
+                          <option key={n} value={n}>
+                            {n}
+                          </option>
                         ))}
                       </select>
                     </div>
@@ -255,7 +327,7 @@ export function ShowdownTab({
             </div>
           </div>
           <pre className="max-h-64 overflow-auto rounded-xl border border-slate-800 bg-slate-950 p-3.5 text-xs font-mono text-emerald-200 whitespace-pre-wrap">
-            {pasteOutput || '// Añade al menos un Pokémon arriba'}
+            {pasteOutput || '// Añade al menos un Pokémon o importa tu .sav arriba'}
           </pre>
         </div>
       </div>

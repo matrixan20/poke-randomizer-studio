@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Backpack,
+  BookOpen,
   Check,
   Copy,
   Dices,
   Download,
   FileText,
   Flame,
+  Heart,
   Layers,
   Palette,
   RefreshCw,
@@ -33,11 +35,15 @@ import {
   ToggleRow,
 } from './components/Controls';
 import { LevelCapsTab } from './components/LevelCapsTab';
+import { LockeTrackerTab } from './components/LockeTrackerTab';
 import { PatcherTab } from './components/PatcherTab';
 import { ShowdownTab } from './components/ShowdownTab';
 import { randomizePlatinumOffline } from './core/platinum/randomizer';
 import { generateRandomSeed } from './core/platinum/rng';
+import { generateAntiSpoilerGuideHtml, parseGuideFromLog } from './core/universal/guideGenerator';
+import { GAME_LEVEL_CAPS, computeAdjustedCap } from './core/universal/levelCaps';
 import { DetectedRom, detectRomFromHeader } from './core/universal/romDetector';
+import { ShowdownMon } from './core/universal/showdown';
 import {
   DEFAULT_UNIVERSAL_SETTINGS,
   PresetId,
@@ -47,7 +53,7 @@ import {
   encodeUniversalCode,
 } from './core/universal/settings';
 
-type MainTab = 'randomizer' | 'caps' | 'showdown' | 'patcher';
+type MainTab = 'randomizer' | 'caps' | 'tracker' | 'showdown' | 'patcher';
 
 interface ServerStatus {
   online: boolean;
@@ -70,12 +76,14 @@ interface UnifiedOutput {
   spoilerText: string;
   downloadUrl?: string;
   logUrl?: string | null;
+  guideUrl?: string | null;
   localRomBytes?: Uint8Array;
 }
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<MainTab>('randomizer');
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
+  const [showdownTeamFromTracker, setShowdownTeamFromTracker] = useState<ShowdownMon[] | null>(null);
 
   const [romFile, setRomFile] = useState<File | null>(null);
   const [detected, setDetected] = useState<DetectedRom | null>(null);
@@ -192,6 +200,7 @@ export default function App() {
           spoilerText: data.spoilerPreview || '',
           downloadUrl: data.downloadUrl,
           logUrl: data.logUrl,
+          guideUrl: data.guideUrl,
         });
       } else {
         // Offline standalone HTML fallback (Gen 4 Platinum / Following Renegade Platinum)
@@ -235,6 +244,34 @@ export default function App() {
   };
 
   const shareCode = useMemo(() => encodeUniversalCode(settings), [settings]);
+
+  const effectiveLevelCaps = useMemo(() => {
+    if (output?.levelCaps && output.levelCaps.length > 0) return output.levelCaps;
+    const presetGame =
+      GAME_LEVEL_CAPS.find((g) => g.id === detected?.levelCapPresetId) || GAME_LEVEL_CAPS[0];
+    return presetGame.caps.map((m) => ({
+      leader: m.leader,
+      cap: computeAdjustedCap(m.baseCap, settings.trainersLevelModifierPct),
+    }));
+  }, [output?.levelCaps, detected?.levelCapPresetId, settings.trainersLevelModifierPct]);
+
+  const handleDownloadAntiSpoilerGuide = () => {
+    if (!output) return;
+    if (output.guideUrl) {
+      window.location.href = output.guideUrl;
+      return;
+    }
+    const guideData = parseGuideFromLog(output.spoilerText, {
+      gameName: detected?.gameName || output.suggestedFileName,
+      seed: output.seed,
+      settings,
+      levelCaps: effectiveLevelCaps,
+      starters: output.starters,
+      appliedTweaks: output.appliedTweaks,
+    });
+    const html = generateAntiSpoilerGuideHtml(guideData);
+    downloadLocal(html, `Guia_${output.suggestedFileName.replace(/\.[^.]+$/, '')}.html`, 'text/html;charset=utf-8');
+  };
 
   const handleCopyCode = async () => {
     try {
@@ -300,12 +337,13 @@ export default function App() {
             )}
           </div>
 
-          {/* 4 Navigation Tabs */}
-          <nav className="grid grid-cols-4 gap-1 rounded-xl bg-slate-900/90 border border-slate-800 p-1">
+          {/* 5 Navigation Tabs */}
+          <nav className="grid grid-cols-5 gap-1 rounded-xl bg-slate-900/90 border border-slate-800 p-1">
             {(
               [
                 { id: 'randomizer', label: 'Randomizer', icon: <Dices className="h-3.5 w-3.5" /> },
                 { id: 'caps', label: 'Level Caps', icon: <Trophy className="h-3.5 w-3.5" /> },
+                { id: 'tracker', label: 'Tracker', icon: <Heart className="h-3.5 w-3.5" /> },
                 { id: 'showdown', label: 'Showdown', icon: <Swords className="h-3.5 w-3.5" /> },
                 { id: 'patcher', label: 'Mods/Parche', icon: <Layers className="h-3.5 w-3.5" /> },
               ] as const
@@ -348,8 +386,23 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'tracker' && (
+          <LockeTrackerTab
+            activeCaps={effectiveLevelCaps}
+            currentSeed={settings.seed}
+            onSendTeamToShowdown={(team) => {
+              setShowdownTeamFromTracker(team);
+              setActiveTab('showdown');
+            }}
+          />
+        )}
+
         {activeTab === 'showdown' && (
-          <ShowdownTab lastSpoilerText={output?.spoilerText || ''} lastStarters={output?.starters || []} />
+          <ShowdownTab
+            lastSpoilerText={output?.spoilerText || ''}
+            lastStarters={output?.starters || []}
+            externalTeam={showdownTeamFromTracker}
+          />
         )}
 
         {activeTab === 'patcher' && (
@@ -1539,7 +1592,15 @@ export default function App() {
                     <Download className="h-4 w-4" />
                     Descargar ROM ({(output.sizeBytes / 1024 / 1024).toFixed(1)} MB)
                   </button>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDownloadAntiSpoilerGuide}
+                      className="flex-1 flex items-center justify-center gap-1.5 rounded-xl border border-sky-500/50 bg-sky-500/15 hover:bg-sky-500/25 px-3 py-3 text-xs font-bold text-sky-200"
+                    >
+                      <BookOpen className="h-4 w-4" />
+                      Guía Anti-Spoiler
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -1551,17 +1612,17 @@ export default function App() {
                             'text/plain;charset=utf-8'
                           );
                       }}
-                      className="flex-1 flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 px-3 py-3 text-xs font-bold text-slate-200"
+                      className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 px-3 py-3 text-xs font-bold text-slate-200"
                     >
                       <FileText className="h-4 w-4" />
-                      Log
+                      Log .txt
                     </button>
                     <button
                       type="button"
                       onClick={() => setActiveTab('caps')}
                       className="rounded-xl border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-3 py-3 text-xs font-bold text-amber-200"
                     >
-                      Ver Caps ({output.levelCaps.length})
+                      Caps ({output.levelCaps.length})
                     </button>
                     <button
                       type="button"
