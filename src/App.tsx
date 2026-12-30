@@ -101,10 +101,10 @@ export default function App() {
   const [playerCount, setPlayerCount] = useState<2 | 3 | 4>(2);
   const [dualByTeams, setDualByTeams] = useState(true);
   const [distinctSeeds, setDistinctSeeds] = useState(true);
-  const [playerNames, setPlayerNames] = useState<string[]>(['Matías', 'Pancho', 'Jugador 3', 'Jugador 4']);
+  const [playerNames, setPlayerNames] = useState<string[]>(['Jugador 1', 'Jugador 2', 'Jugador 3', 'Jugador 4']);
   const [teamNames, setTeamNames] = useState<[string, string]>(['Equipo A', 'Equipo B']);
   const [activeRoom, setActiveRoom] = useState<ActiveRoomSnapshot | null>(null);
-  const [myPlayerName, setMyPlayerName] = useState<string>('Matías');
+  const [myPlayerName, setMyPlayerName] = useState<string>('Jugador 1');
   const [tunnelBusy, setTunnelBusy] = useState(false);
   const lobbyEsRef = useRef<EventSource | null>(null);
 
@@ -652,7 +652,7 @@ export default function App() {
             <div className="text-emerald-200">
               <strong>Acceso desde tu celular (mismo Wi-Fi):</strong> abre{' '}
               <span className="font-mono font-bold text-white select-all">{serverStatus.lanUrls[0]}</span> en Chrome de
-              tu Samsung para randomizar hasta juegos de 3DS.
+              tu celular para randomizar hasta juegos de 3DS.
             </div>
           </div>
         )}

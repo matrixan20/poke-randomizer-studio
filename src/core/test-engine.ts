@@ -386,7 +386,7 @@ function testTypeAnalyzerAndSoulLink() {
   const run = createSoulLinkRun({
     presetId: 'platinum',
     seed: 'TRI-2026',
-    playerNames: ['Matías', 'Pancho', 'Cami'],
+    playerNames: ['Jugador 1', 'Jugador 2', 'Jugador 3'],
   });
   assert.equal(run.players.length, 3);
   run.encounters[0].status = 'team';
@@ -416,8 +416,8 @@ function testTypeAnalyzerAndSoulLink() {
   // 5) Showdown HTML Replay / Battle Log parser
   const sampleReplay = `
 <script type="text/plain" class="battle-log-data">
-|player|p1|Matias|red
-|player|p2|Pancho|blue
+|player|p1|Jugador1|red
+|player|p2|Jugador2|blue
 |turn|1
 |switch|p1a: Chompy|Garchomp, L50, M|100/100
 |switch|p2a: Aura|Lucario, L50, M|100/100
@@ -425,13 +425,13 @@ function testTypeAnalyzerAndSoulLink() {
 |turn|2
 |switch|p2a: Star|Staraptor, L50, M|100/100
 |faint|p2a: Star
-|win|Matias
+|win|Jugador1
 </script>
 `;
   const rep = parseShowdownBattleLog(sampleReplay);
-  assert.equal(rep.player1, 'Matias');
-  assert.equal(rep.player2, 'Pancho');
-  assert.equal(rep.winner, 'Matias');
+  assert.equal(rep.player1, 'Jugador1');
+  assert.equal(rep.player2, 'Jugador2');
+  assert.equal(rep.winner, 'Jugador1');
   assert.equal(rep.turns, 2);
   assert.equal(rep.mvpSpecies, 'Garchomp');
   assert.equal(rep.mvpKos, 2);
@@ -618,8 +618,8 @@ function testPokeInfoAndSoulDual2v2() {
     mode: 'souldual_teams',
     distinctSeeds: true,
     seed: 'CUP26',
-    playerNames: ['Matias', 'Pancho', 'Cami', 'Nico'],
-    teamNames: ['Los Cracks', 'Equipo Rival'],
+    playerNames: ['Jugador 1', 'Jugador 2', 'Jugador 3', 'Jugador 4'],
+    teamNames: ['Equipo A', 'Equipo B'],
   });
   assert.equal(run2v2.players.length, 4);
   assert.equal(run2v2.players[0].teamId, 'teamA');
@@ -627,7 +627,7 @@ function testPokeInfoAndSoulDual2v2() {
   assert.equal(run2v2.players[2].teamId, 'teamB');
   assert.equal(run2v2.players[3].teamId, 'teamB');
   assert.notEqual(run2v2.players[0].playerSeed, run2v2.players[1].playerSeed);
-  assert.equal(derivePlayerSeed('SAME', 'Matias', 0, false), 'SAME');
+  assert.equal(derivePlayerSeed('SAME', 'Jugador 1', 0, false), 'SAME');
 
   run2v2.encounters[0].status = 'team';
   run2v2.encounters[0].slots[0].species = 'Garchomp';
@@ -722,7 +722,7 @@ function testV24DamageCalcAndScopedRooms() {
   assert.equal(immuneRes.verdict, 'safe');
 
   // 2. Team Reroll Shuffle for SoulDual 2v2
-  const names = ['Matias', 'Pancho', 'Cami', 'Nico'];
+  const names = ['Jugador 1', 'Jugador 2', 'Jugador 3', 'Jugador 4'];
   const reroll = shuffleSoulDualTeams(names, 'CUP26', true, ['Alfa', 'Beta']);
   assert.equal(reroll.players.length, 4);
   assert.deepEqual([...reroll.shuffledNames].sort(), [...names].sort());
@@ -798,7 +798,7 @@ function testV25LiveSaveHpAndSync() {
     mode: 'souldual_teams',
     distinctSeeds: true,
     seed: 'SYNC25',
-    playerNames: ['Matias', 'Pancho', 'Cami', 'Nico'],
+    playerNames: ['Jugador 1', 'Jugador 2', 'Jugador 3', 'Jugador 4'],
   });
   const synced = syncLivePartyIntoRun(
     run,

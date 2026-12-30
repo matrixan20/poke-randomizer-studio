@@ -85,7 +85,7 @@ function loadRuns(defaultSeed: string): SoulLinkRun[] {
       presetId: 'platinum',
       name: 'Dualocke Principal',
       seed: defaultSeed,
-      playerNames: ['Matías', 'Pancho'],
+      playerNames: ['Jugador 1', 'Jugador 2'],
     }),
   ];
 }
@@ -127,7 +127,7 @@ export function LockeTrackerTab({
   const [newMode, setNewMode] = useState<RunMode>('soullink');
   const [newPlayerCount, setNewPlayerCount] = useState<1 | 2 | 3 | 4>(2);
   const [newDistinctSeeds, setNewDistinctSeeds] = useState(true);
-  const [newPlayerNames, setNewPlayerNames] = useState<string[]>(['Matías', 'Pancho', 'Jugador 3', 'Jugador 4']);
+  const [newPlayerNames, setNewPlayerNames] = useState<string[]>(['Jugador 1', 'Jugador 2', 'Jugador 3', 'Jugador 4']);
   const [newTeamNames, setNewTeamNames] = useState<[string, string]>(['Equipo A', 'Equipo B']);
   const [selectedPlayerIdx, setSelectedPlayerIdx] = useState(0);
   const [capIdx, setCapIdx] = useState(0);
@@ -136,7 +136,7 @@ export function LockeTrackerTab({
   // Co-op real-time SSE room state (with Team-Scoped Channels for SoulDual 2v2!)
   const [roomCode, setRoomCode] = useState<string>('');
   const [joinInput, setJoinInput] = useState<string>(initialRoomCode || '');
-  const [myCoopName, setMyCoopName] = useState<string>(initialPlayerName || 'Matías');
+  const [myCoopName, setMyCoopName] = useState<string>(initialPlayerName || 'Jugador 1');
   const [onlineCount, setOnlineCount] = useState<number>(0);
   const [combatAlertsByScope, setCombatAlertsByScope] = useState<Record<string, CoopCombatAlert | null>>({});
   const [catchCheckinsByScope, setCatchCheckinsByScope] = useState<Record<string, RouteCatchCheckin | null>>({});

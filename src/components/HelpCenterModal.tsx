@@ -161,7 +161,7 @@ const HELP_CHAPTERS: HelpChapter[] = [
         badge: 'Reglas Clave',
         steps: [
           'MTs Aleatorio Balanceado: da ~50% de compatibilidad con preferencia por el mismo tipo del Pokémon (equilibrado). Si quieres 100% azar sin filtro de tipo, elige "Aleatorio Total"; si quieres que todos aprendan todo, elige "Compatibilidad Total".',
-          'Banear solo Wonder Guard: bloquea Superguarda para evitar muros inmortales, dejando activas Ausente y Inicio Lento tal como pediste.',
+          'Banear solo Wonder Guard: bloquea Superguarda para evitar muros inmortales, dejando activas Ausente e Inicio Lento por defecto.',
           'Carameloraros a 10₽: añade Carameloraros baratos al vendedor principal de las Tiendas Pokémon (ideal para subir al Level Cap sin grindear).',
           'Segunda Tienda 100% Random: randomiza completamente los objetos del segundo dependiente.',
           'Entrenadores Jefes (+1/+2 Pokémon): añade Pokémon extra a Líderes/Alto Mando/Campeón respetando siempre un máximo estricto de 6 Pokémon.',

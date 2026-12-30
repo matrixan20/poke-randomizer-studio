@@ -1,52 +1,49 @@
-# PokeRandomizer Studio v2 — Universal (Celular & Desktop)
+# PokeRandomizer Studio v2.5 — Servidor Central Multijugador & Universal (Gen 1–7)
 
-Interfaz web moderna en español (estilo Boundless/CoachDex con explicaciones claras en cada opción) conectada al motor oficial de **Universal Pokémon Randomizer FVX v1.6.4** (Java 25 portable incluido) para **Gen 1 a Gen 7** (GB, GBC, GBA, NDS y 3DS), más un modo **100% offline en un solo archivo HTML** para DS cuando no estás cerca del PC.
+Aplicación web moderna en español para **Desktop y Celular**, conectada al motor oficial **Universal Pokémon Randomizer FVX v1.6.4** (con Java 25 portable incluido) para **Gen 1 a Gen 7** (GB, GBC, GBA, NDS y 3DS), con **Servidor Multijugador desde el inicio**, **Auto-Sync de `.sav` en vivo**, **Modo Online en 1 clic**, **PokeInfo** y un modo **100% offline en un solo archivo HTML** para DS.
 
-## Instalación en un PC nuevo (1 comando)
+## Instalación en un PC nuevo (Windows)
 
-Requisitos previos: **Node.js 20+** y **Git**.
+Requisito previo: **Node.js 20+** ([nodejs.org](https://nodejs.org)).
 
-```powershell
-git clone https://github.com/matrixan20/poke-randomizer-studio.git
-cd poke-randomizer-studio
-powershell -ExecutionPolicy Bypass -File .\setup.ps1
-```
+1. Descarga el `.zip` del repositorio (o haz `git clone`) y descomprímelo.
+2. Haz **doble clic en `Iniciar_PokeRandomizer.bat`** (o ejecuta `powershell -ExecutionPolicy Bypass -File .\setup.ps1`).
+   * En la primera ejecución se instalan automáticamente las dependencias de Node, **UPR-FVX v1.6.4** (con Java 25 portable) y **`xdelta3.exe`**, se compila la interfaz y se abre `http://localhost:4173`.
 
-`setup.ps1` instala las dependencias de Node, descarga automáticamente **UPR-FVX v1.6.4** (con su Java 25 portable) y **`xdelta3.exe`**, compila el frontend y ejecuta las pruebas del motor.
+## Cómo usarlo
 
-## Cómo iniciarlo
-
-* **Modo Universal (Gen 1–7 + 3DS + Parcheador `.xdelta`):** haz doble clic en `Iniciar_PokeRandomizer.bat` (o ejecuta `npm run server`).
-  * Abre `http://localhost:4173` en tu PC.
-  * Para usarlo desde tu celular en la misma red Wi-Fi, abre el enlace LAN (`http://192.168.x.x:4173`) que aparece en la consola y en la barra superior.
-* **Compilar modo Offline sin PC (archivo único HTML):**
+* **PC local:** abre `http://localhost:4173` (se abre solo al iniciar `Iniciar_PokeRandomizer.bat`).
+* **Celular en la misma red Wi-Fi:** abre la IP LAN (`http://192.168.x.x:4173`) mostrada arriba.
+* **Amigos en otras casas (Internet):** crea una sala en Paso 2 y pulsa **`🌐 Activar Modo Online (Internet)`** para generar un túnel HTTPS público (`trycloudflare.com`) sin tocar el router.
+* **Modo Offline sin PC (archivo único HTML):**
   ```powershell
   npm run build:single
   ```
-  Genera `dist-single/index.html`, que puedes copiar al celular y abrir en Chrome sin servidor ni internet.
+  Genera `dist-single/index.html`, listo para abrir en cualquier navegador sin servidor.
 
-## Funcionalidades actuales (v2.3 — Suite Completa Gen 1 a Gen 7)
+## Funcionalidades principales (v2.5)
 
-1. **Randomizer Universal (Gen 1–7) + Guía Anti-Spoiler HTML:**
-   * Auto-detección de ROM (`.gb`, `.gbc`, `.gba`, `.nds`, `.3ds`, `.cia`, `.cxi`), presets de 1 clic y código **`PRS2-...`** compartible por WhatsApp.
-   * Escalado de niveles paso **`1%`** (`-50%` a `+100%`), baneo independiente de **Superguarda (*Wonder Guard*)**, **evoluciones facilitadas** (pseudolegendarios a Nv. 40), **Carameloraro a 10₽** en tienda principal + segundo vendedor 100% aleatorio, jefes hasta `+5` (tope estricto 6), Megas (Gen 6–7), MTs infinitas, MOs olvidables, ataques/stats actualizados (*Chupavidas* 80 BP), salida **3DS LayeredFS `.zip`** y **Spoiler Log `.txt`**.
-   * **📘 Guía de Partida Anti-Spoiler (`Guia_<Juego>_<Semilla>.html`):** archivo web 100% offline con **buscador instantáneo de evoluciones modificadas**, Level Caps interactivos (con aviso sutil **`🧬 Tiene Mega`** solo si el jefe lleva Mega, sin spoilear su tipo), reglas/QoL y zona de spoilers protegida.
-2. **Modos de Juego y Centro Locke (Solo · Dualocke · SoulLink · SoulDual 2v2):**
-   * **4 modalidades reales:** **Solo (1P)**, **Dualocke Competitivo (2–4P Todos contra Todos)**, **SoulLink Cooperativo (2–4P unidos)** y **SoulDual 2v2 (4P: Equipo A vs Equipo B, con muerte en cadena solo dentro de cada pareja)**.
-   * **Links de Invitación por Jugador (`?room=SL-XXXX&player=...`):** comparten exactamente las **mismas reglas** (`PRS2-...`) y asignan automáticamente una **semilla propia** a cada jugador, conectándolos directo a la **Sala Co-op en Vivo (SSE)** con alerta **"🚨 ¡Me comí un Trainer! (Esperar)"** y check-in *Listo*.
-   * **🛡️ Analizador de Debilidades y Cobertura (18 tipos):** debilidades `×4`/`×2`, inmunidades por habilidad, cobertura ofensiva y **tipos randomizados** automáticos desde el Spoiler Log.
-   * **⚔️ Marcador de Duals + Replays de Showdown (`.html`/log) + 🎡 Ruleta de Recompensas/Castigos.**
-   * **🏆 Salón de la Fama PNG HD (1600px) + 🕊️ Memorial de Caídos "In Memoriam" PNG.**
-3. **📘 PokeInfo (100% Offline):**
-   * **Calculadora exacta de Probabilidad de Captura (Gen 3–7)** con ratios reales para los 1.025 Pokémon, slider de HP%, estados, 11 Poké Balls, turno, noche/cueva y soporte del *Min Catch Rate* del randomizer.
-   * **Mini-Pokédex Rápida:** stats base con barras, BST y tabla defensiva de cualquier Pokémon (con detección de cambios del Spoiler Log).
-4. **Level Caps:** extrae los caps exactos (`{LVLC}`) del Spoiler Log de tu ROM (o los recalcula por juego con tu `%` de entrenadores) + validador antitrampas para tu equipo de 6.
-5. **Exportador a Pokémon Showdown + Importador de `.sav` / `.dsv` / `main`:** arrastra tu partida guardada real (GBA Gen 3, NDS Gen 4/5 melonDS/DeSmuME/Lemuroid, 3DS Gen 6/7 Citra/Azahar) para leer tu equipo vivo con IVs, EVs, naturaleza, habilidad, objeto y ataques + análisis de cobertura en vivo.
-6. **Mods y Parcheador:** parcheador nativo **`.xdelta` (`xdelta3`) + `.bps` + `.ips`** + catálogo curado de mods (Gen 3–7).
-
-## Roadmap — Fase 2 (en preparación)
-
-* **Gen 8 Switch (Pokémon Espada / Escudo):** integración con motor FlatBuffers / `pkNX` leyendo directo desde tu carpeta `romfs`/`exefs` local y generando mods **LayeredFS `.zip`** livianos (para Ryujinx, Eden/Sudachi/Citron y Atmosphère) + su `.txt` y Guía Anti-Spoiler HTML.
+1. **Lobby Multijugador y Servidor Central desde el inicio (Paso 2):**
+   * **4 modalidades:** **Solo (1P)**, **Dualocke Competitivo (2–4P Todos vs Todos)**, **SoulLink Cooperativo (2–4P)** y **SoulDual 2v2 (4P: Equipo A vs Equipo B con Reroll de equipos al azar y Canales Privados Anti-Espía dentro de 1 solo servidor)**.
+   * **Generador de Packs para Toda la Sala:** el Host carga la ROM base una sola vez y el servidor genera automáticamente la **ROM randomizada + Guía Anti-Spoiler `.html` + Spoiler Log `.txt`** para cada jugador con las mismas reglas y su semilla individual, descargables desde su link personal (`?room=SL-XXXX&player=...`).
+   * **Persistencia en disco:** las salas se guardan automáticamente en `engine/rooms/`.
+2. **Auto-Sync de `.sav` / `.dsv` / `main` en Vivo (melonDS, mGBA, DeSmuME, Azahar/Citra):**
+   * Cada jugador (Host o amigo desde su navegador Chrome/Edge) vincula su archivo de guardado una sola vez y al guardar en el juego se actualizan automáticamente su equipo, barras reales de **PS (`curHp / maxHp`)**, alertas de **Level Cap** y detección automática de Pokémon en **`0 PS`** con botón de 1 clic para Muerte en Cadena.
+   * Incluye auto-detector de carpetas de saves en el PC del Host.
+3. **Randomizer Universal (Gen 1–7) + Guía Anti-Spoiler HTML:**
+   * Soporta `.gb`, `.gbc`, `.gba`, `.nds`, `.3ds`, `.cia`, `.cxi`, presets de 1 clic y códigos compartibles **`PRS2-...`**.
+   * Escalado de niveles paso `1%`, baneo independiente de *Wonder Guard*, evoluciones facilitadas (pseudolegendarios a Nv. 40), Carameloraros a 10₽ + segunda tienda 100% aleatoria, jefes con Pokémon extra (tope estricto 6), Megas (Gen 6–7), MTs infinitas, MOs olvidables, salida **3DS LayeredFS `.zip`** y **Guía Anti-Spoiler HTML** con buscador de evoluciones y aviso sutil `🧬 Tiene Mega`.
+4. **Centro Locke, Debilidades, Duals y Salón de la Fama:**
+   * **Check-in "Primera Captura de Ruta"** en vivo con detector automático de **Cláusula Dupes**.
+   * **Alerta "🚨 ¡Me comí un Trainer!"** (a la par) y **Muerte en Cadena** aislada por equipo en 2v2.
+   * **Analizador de Debilidades (18 tipos + inmunidades por habilidad + tipos randomizados)**.
+   * **Marcador de Duals** con importador de Replays `.html` de Pokémon Showdown (Ganador + MVP) y **Ruleta personalizable**.
+   * **Tarjetas PNG HD:** Salón de la Fama + Memorial de Caídos (*In Memoriam*).
+5. **PokeInfo (100% Offline · 1.025 Pokémon Gen 1–9):**
+   * **Calculadora exacta de Probabilidad de Captura** + Mini-Pokédex con stats base y debilidades.
+   * **Calculadora `"¿Sobrevivo al Crítico?"`** con semáforo Locke (🟢 Seguro / 🟡 Riesgo de Crítico / 🔴 Peligro Letal), soporte Gen 3–5 (`×2.0`) vs Gen 6+ (`×1.5`) e ignorado automático de boosts defensivos/pantallas en críticos.
+6. **Showdown, Level Caps, Parcheador y Centro de Ayuda (`❓ Ayuda`):**
+   * Exportador de equipos desde `.sav` a Pokémon Showdown, parcheador nativo **`.xdelta` / `.bps` / `.ips`** y **Manual Interactivo buscable** accesible desde cualquier pestaña.
 
 ## Aviso Legal
 
