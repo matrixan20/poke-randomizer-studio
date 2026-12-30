@@ -1,11 +1,17 @@
 import { useMemo, useState } from 'react';
-import { BookOpen, Disc, Search, Shield, Sparkles } from 'lucide-react';
+import { BookOpen, Disc, Search, Shield, Sparkles, Swords } from 'lucide-react';
 import {
   BALL_CATALOG,
   BallId,
   StatusCondition,
   calculateCatchProbability,
 } from '../core/universal/catchCalculator';
+import {
+  CritGenMode,
+  MoveCategory,
+  calculateCritSurvival,
+  estimatePokemonStat,
+} from '../core/universal/damageCalculator';
 import { parseSpoilerLogForShowdown } from '../core/universal/showdown';
 import {
   TYPE_COLORS,
@@ -13,6 +19,7 @@ import {
   computeDefenseMultiplier,
 } from '../core/universal/typeAnalyzer';
 import {
+  PokemonType,
   SpeciesEntryInfo,
   TYPE_LIST,
   getSpeciesTypeInfo,
@@ -27,10 +34,36 @@ export function PokeInfoTab({
   lastSpoilerText: string;
   minCatchRateSetting: number;
 }) {
+  const [subMode, setSubMode] = useState<'catch' | 'crit'>('catch');
   const [query, setQuery] = useState('Garchomp');
   const [selected, setSelected] = useState<SpeciesEntryInfo>(
     () => getSpeciesTypeInfo('Garchomp') || searchSpeciesCatalog('', 1)[0]
   );
+
+  // "¿Sobrevivo al Crítico?" Locke Damage Calculator inputs
+  const [atkQuery, setAtkQuery] = useState('Garchomp');
+  const [attacker, setAttacker] = useState<SpeciesEntryInfo>(
+    () => getSpeciesTypeInfo('Garchomp') || searchSpeciesCatalog('', 1)[0]
+  );
+  const [defQuery, setDefQuery] = useState('Empoleon');
+  const [defender, setDefender] = useState<SpeciesEntryInfo>(
+    () => getSpeciesTypeInfo('Empoleon') || searchSpeciesCatalog('', 1)[0]
+  );
+  const [atkLevel, setAtkLevel] = useState(50);
+  const [defLevel, setDefLevel] = useState(50);
+  const [moveType, setMoveType] = useState<PokemonType>('Ground');
+  const [moveCategory, setMoveCategory] = useState<MoveCategory>('physical');
+  const [movePower, setMovePower] = useState(100);
+  const [atkStage, setAtkStage] = useState(0);
+  const [defStage, setDefStage] = useState(0);
+  const [defHpPct, setDefHpPct] = useState(100);
+  const [atkBurned, setAtkBurned] = useState(false);
+  const [hasScreen, setHasScreen] = useState(false);
+  const [hasEviolite, setHasEviolite] = useState(false);
+  const [extraAtkMult, setExtraAtkMult] = useState(1.0);
+  const [critGen, setCritGen] = useState<CritGenMode>('gen35');
+  const [customDefHp, setCustomDefHp] = useState<string>('');
+  const [customDefStat, setCustomDefStat] = useState<string>('');
 
   // Catch calculator inputs
   const [hpPct, setHpPct] = useState(20);
@@ -50,6 +83,83 @@ export function PokeInfoTab({
   );
 
   const results = useMemo(() => searchSpeciesCatalog(query, 12), [query]);
+  const atkResults = useMemo(() => searchSpeciesCatalog(atkQuery, 6), [atkQuery]);
+  const defResults = useMemo(() => searchSpeciesCatalog(defQuery, 6), [defQuery]);
+
+  // Estimate stats automatically (or use exact stats typed by user!)
+  const estAtkStat = useMemo(
+    () =>
+      estimatePokemonStat(
+        moveCategory === 'physical' ? attacker.baseStats.atk : attacker.baseStats.spa,
+        atkLevel,
+        false,
+        24,
+        0,
+        1.1
+      ),
+    [attacker, moveCategory, atkLevel]
+  );
+  const estDefHp = useMemo(
+    () => estimatePokemonStat(defender.baseStats.hp, defLevel, true, 15, 0, 1.0),
+    [defender, defLevel]
+  );
+  const estDefStat = useMemo(
+    () =>
+      estimatePokemonStat(
+        moveCategory === 'physical' ? defender.baseStats.def : defender.baseStats.spd,
+        defLevel,
+        false,
+        15,
+        0,
+        1.0
+      ),
+    [defender, moveCategory, defLevel]
+  );
+
+  const effectiveDefHp = Number(customDefHp) > 0 ? Number(customDefHp) : estDefHp;
+  const effectiveDefStat = Number(customDefStat) > 0 ? Number(customDefStat) : estDefStat;
+
+  const critRes = useMemo(
+    () =>
+      calculateCritSurvival({
+        attackerLevel: atkLevel,
+        attackerTypes: attacker.types,
+        attackerOffStat: estAtkStat,
+        attackerStage: atkStage,
+        attackerBurned: atkBurned,
+        moveType,
+        moveCategory,
+        movePower,
+        extraAttackMult: extraAtkMult,
+        defenderTypes: defender.types,
+        defenderMaxHp: effectiveDefHp,
+        defenderCurrentHpPct: defHpPct,
+        defenderDefStat: effectiveDefStat,
+        defenderStage: defStage,
+        hasScreen,
+        hasEviolite,
+        critGen,
+      }),
+    [
+      atkLevel,
+      attacker.types,
+      estAtkStat,
+      atkStage,
+      atkBurned,
+      moveType,
+      moveCategory,
+      movePower,
+      extraAtkMult,
+      defender.types,
+      effectiveDefHp,
+      defHpPct,
+      effectiveDefStat,
+      defStage,
+      hasScreen,
+      hasEviolite,
+      critGen,
+    ]
+  );
 
   // Map Randomizer minCatchRate level (1..4) to approximate UPR minimum catch rate floor
   const minCatchFloor = useMinCatchOverride
@@ -109,13 +219,372 @@ export function PokeInfoTab({
               <BookOpen className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-white">PokeInfo · Calculadora de Captura &amp; Pokédex Rápida</h2>
+              <h2 className="text-base font-bold text-white">PokeInfo · Captura, Pokédex &amp; Calc "¿Sobrevivo al Crítico?"</h2>
               <p className="text-xs text-slate-400">
-                100% offline con ratios reales de captura, stats base y debilidades para los 1.025 Pokémon (Gen 1–9).
+                100% offline para los 1.025 Pokémon (Gen 1–9): ratios exactos de captura, stats base y simulador de supervivencia ante críticos.
               </p>
             </div>
           </div>
+
+          <div className="flex gap-1.5 rounded-xl bg-slate-950 border border-slate-800 p-1">
+            <button
+              type="button"
+              onClick={() => setSubMode('catch')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all ${
+                subMode === 'catch'
+                  ? 'bg-cyan-500 text-slate-950 shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Disc className="h-3.5 w-3.5" />
+              Captura &amp; Dex
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubMode('crit')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all ${
+                subMode === 'crit'
+                  ? 'bg-rose-500 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Swords className="h-3.5 w-3.5" />
+              ¿Sobrevivo al Crítico?
+            </button>
+          </div>
         </div>
+
+        {subMode === 'crit' && (
+          <div className="space-y-4">
+            {/* BIG TRAFFIC-LIGHT SURVIVAL VERDICT BANNER */}
+            <div
+              className={`rounded-2xl border-2 p-4 space-y-2 ${
+                critRes.verdict === 'safe'
+                  ? 'border-emerald-400/70 bg-emerald-500/15'
+                  : critRes.verdict === 'crit_risk'
+                    ? 'border-amber-400/70 bg-amber-500/15'
+                    : 'border-rose-500/70 bg-rose-500/15'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div
+                    className={`text-xs font-black uppercase tracking-wider ${
+                      critRes.verdict === 'safe'
+                        ? 'text-emerald-300'
+                        : critRes.verdict === 'crit_risk'
+                          ? 'text-amber-300'
+                          : 'text-rose-300'
+                    }`}
+                  >
+                    {critRes.verdict === 'safe' ? '🟢 VEREDICTO LOCKE' : critRes.verdict === 'crit_risk' ? '🟡 ALERTA DE CRÍTICO' : '🔴 PELIGRO DE MUERTE'}
+                  </div>
+                  <div className="text-base sm:text-lg font-black text-white">{critRes.verdictLabel}</div>
+                  <p className="text-xs text-slate-200 mt-0.5">{critRes.verdictDetail}</p>
+                </div>
+
+                <div className="flex flex-wrap gap-2 text-center">
+                  <div className="rounded-xl bg-slate-950/80 border border-slate-800 px-3 py-2 min-w-[115px]">
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Golpe Normal</div>
+                    <div className="text-sm font-black text-white">
+                      {critRes.normalMinPct}% – {critRes.normalMaxPct}%
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-400">
+                      {critRes.normalMin}–{critRes.normalMax} / {critRes.currentHp} PS
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-slate-950/80 border border-rose-500/40 px-3 py-2 min-w-[115px]">
+                    <div className="text-[10px] font-bold uppercase text-rose-300">
+                      Crítico ({critGen === 'gen35' ? '×2.0' : '×1.5'})
+                    </div>
+                    <div className="text-sm font-black text-rose-200">
+                      {critRes.critMinPct}% – {critRes.critMaxPct}%
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-400">
+                      {critRes.critMin}–{critRes.critMax} / {critRes.currentHp} PS
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2 text-[11px] font-bold text-slate-300 pt-1">
+                <span className="rounded bg-slate-950/70 px-2 py-0.5">
+                  Efectividad: ×{critRes.effectiveness}
+                </span>
+                {critRes.isStab && (
+                  <span className="rounded bg-violet-500/25 px-2 py-0.5 text-violet-200">STAB ×1.5</span>
+                )}
+                <span className="rounded bg-slate-950/70 px-2 py-0.5 text-slate-400">
+                  El Crítico ignora tus +Def/+DefEsp y Reflejo/Pantalla Luz automáticamente
+                </span>
+              </div>
+            </div>
+
+            {/* ATTACKER vs DEFENDER GRID */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* ATTACKER (RIVAL) */}
+              <div className="rounded-2xl border border-rose-500/30 bg-slate-950/75 p-4 space-y-3">
+                <div className="text-xs font-extrabold uppercase tracking-wider text-rose-300">
+                  ⚔️ Rival Atacante ({attacker.name} · Est. {moveCategory === 'physical' ? 'Atk' : 'AtEsp'} {estAtkStat})
+                </div>
+                <input
+                  value={atkQuery}
+                  onChange={(e) => setAtkQuery(e.target.value)}
+                  placeholder="Buscar rival (ej. Garchomp, Gyarados, Alakazam)..."
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white outline-none focus:border-rose-400"
+                />
+                <div className="flex flex-wrap gap-1">
+                  {atkResults.map((sp) => (
+                    <button
+                      key={sp.key}
+                      type="button"
+                      onClick={() => {
+                        setAttacker(sp);
+                        setAtkQuery(sp.name);
+                        setMoveType(sp.types[0]);
+                      }}
+                      className={`rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                        attacker.key === sp.key
+                          ? 'border-rose-400 bg-rose-500/25 text-white'
+                          : 'border-slate-800 bg-slate-900 text-slate-300'
+                      }`}
+                    >
+                      {sp.name}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase">Nivel Rival</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={atkLevel}
+                      onChange={(e) => setAtkLevel(Math.max(1, Math.min(100, Number(e.target.value) || 1)))}
+                      className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 font-bold text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase">Tipo Ataque</label>
+                    <select
+                      value={moveType}
+                      onChange={(e) => setMoveType(e.target.value as PokemonType)}
+                      className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                    >
+                      {TYPE_LIST.map((t) => (
+                        <option key={t} value={t}>
+                          {TYPE_ES[t]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase">Categoría</label>
+                    <select
+                      value={moveCategory}
+                      onChange={(e) => setMoveCategory(e.target.value as MoveCategory)}
+                      className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                    >
+                      <option value="physical">Físico</option>
+                      <option value="special">Especial</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase">Potencia</label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={250}
+                      step={5}
+                      value={movePower}
+                      onChange={(e) => setMovePower(Math.max(1, Number(e.target.value) || 40))}
+                      className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 font-bold text-amber-200"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 text-xs">
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase">Boost Rival</label>
+                    <select
+                      value={atkStage}
+                      onChange={(e) => setAtkStage(Number(e.target.value))}
+                      className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                    >
+                      {[-6, -4, -2, -1, 0, 1, 2, 3, 4, 6].map((s) => (
+                        <option key={s} value={s}>
+                          {s > 0 ? `+${s}` : s}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase">Item / Clima</label>
+                    <select
+                      value={extraAtkMult}
+                      onChange={(e) => setExtraAtkMult(Number(e.target.value))}
+                      className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                    >
+                      <option value={1}>Normal (×1.0)</option>
+                      <option value={1.2}>Objeto Tipo (×1.2)</option>
+                      <option value={1.3}>Vidasfera (×1.3)</option>
+                      <option value={1.5}>Cinta/Gafas/Clima (×1.5)</option>
+                      <option value={2}>Potencia / Clima+Item (×2.0)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase">Regla Crítico</label>
+                    <select
+                      value={critGen}
+                      onChange={(e) => setCritGen(e.target.value as CritGenMode)}
+                      className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                    >
+                      <option value="gen35">Gen 3–5 (×2.0)</option>
+                      <option value="gen6plus">Gen 6–9 (×1.5)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                  <input type="checkbox" checked={atkBurned} onChange={(e) => setAtkBurned(e.target.checked)} />
+                  <span>Rival quemado (reduce ataques físicos a la mitad)</span>
+                </label>
+              </div>
+
+              {/* DEFENDER (YOUR POKEMON) */}
+              <div className="rounded-2xl border border-emerald-500/30 bg-slate-950/75 p-4 space-y-3">
+                <div className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
+                  🛡️ Tu Pokémon ({defender.name} · PS {effectiveDefHp} · {moveCategory === 'physical' ? 'Def' : 'DefEsp'} {effectiveDefStat})
+                </div>
+                <input
+                  value={defQuery}
+                  onChange={(e) => setDefQuery(e.target.value)}
+                  placeholder="Buscar tu Pokémon (ej. Empoleon, Snorlax, Togekiss)..."
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white outline-none focus:border-emerald-400"
+                />
+                <div className="flex flex-wrap gap-1">
+                  {defResults.map((sp) => (
+                    <button
+                      key={sp.key}
+                      type="button"
+                      onClick={() => {
+                        setDefender(sp);
+                        setDefQuery(sp.name);
+                        setCustomDefHp('');
+                        setCustomDefStat('');
+                      }}
+                      className={`rounded-md border px-2 py-0.5 text-[11px] font-bold ${
+                        defender.key === sp.key
+                          ? 'border-emerald-400 bg-emerald-500/25 text-white'
+                          : 'border-slate-800 bg-slate-900 text-slate-300'
+                      }`}
+                    >
+                      {sp.name}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase">Tu Nivel</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={defLevel}
+                      onChange={(e) => setDefLevel(Math.max(1, Math.min(100, Number(e.target.value) || 1)))}
+                      className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 font-bold text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase">PS Máx (Opcional)</label>
+                    <input
+                      type="number"
+                      value={customDefHp}
+                      onChange={(e) => setCustomDefHp(e.target.value)}
+                      placeholder={`Est. ${estDefHp}`}
+                      className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase">
+                      {moveCategory === 'physical' ? 'Def Exacta' : 'DefEsp Exacta'}
+                    </label>
+                    <input
+                      type="number"
+                      value={customDefStat}
+                      onChange={(e) => setCustomDefStat(e.target.value)}
+                      placeholder={`Est. ${estDefStat}`}
+                      className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase">Tu Boost Def</label>
+                    <select
+                      value={defStage}
+                      onChange={(e) => setDefStage(Number(e.target.value))}
+                      className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-white"
+                    >
+                      {[-6, -4, -2, -1, 0, 1, 2, 3, 4, 6].map((s) => (
+                        <option key={s} value={s}>
+                          {s > 0 ? `+${s}` : s}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-slate-300">
+                      Tu Vida Actual: {defHpPct}% ({critRes.currentHp} / {effectiveDefHp} PS)
+                    </span>
+                    <div className="flex gap-1">
+                      {[100, 75, 50, 25].map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => setDefHpPct(v)}
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold border ${
+                            defHpPct === v
+                              ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                              : 'border-slate-700 bg-slate-900 text-slate-400'
+                          }`}
+                        >
+                          {v}%
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={100}
+                    value={defHpPct}
+                    onChange={(e) => setDefHpPct(Number(e.target.value))}
+                    className="w-full accent-emerald-500"
+                  />
+                </div>
+
+                <div className="flex flex-wrap gap-3 text-xs text-slate-300">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input type="checkbox" checked={hasScreen} onChange={(e) => setHasScreen(e.target.checked)} />
+                    <span>Reflejo / Pantalla Luz</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input type="checkbox" checked={hasEviolite} onChange={(e) => setHasEviolite(e.target.checked)} />
+                    <span>Mineral Evol. (×1.5 Def)</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {subMode === 'catch' && (
+          <>
 
         {/* Species Picker */}
         <div className="space-y-2">
@@ -416,6 +885,8 @@ export function PokeInfoTab({
             </div>
           </div>
         </div>
+          </>
+        )}
       </div>
     </div>
   );

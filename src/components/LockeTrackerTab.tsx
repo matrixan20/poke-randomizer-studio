@@ -6,15 +6,19 @@ import {
   Copy,
   Dices,
   Download,
+  Eye,
+  EyeOff,
   Heart,
   Image as ImageIcon,
   Link2,
   Plus,
   Radio,
+  RefreshCw,
   Shield,
   ShieldCheck,
   Skull,
   Swords,
+  Target,
   Trash2,
   Trophy,
   Upload,
@@ -35,13 +39,16 @@ import {
   EncounterStatus,
   LinkedRouteEncounter,
   RUN_MODE_META,
+  RouteCatchCheckin,
   RunMode,
   SoulLinkRun,
   applyChainDeath,
   createSoulLinkRun,
+  detectDupesInRun,
   getSlotStatus,
   migrateLegacyRun,
   parseShowdownBattleLog,
+  shuffleSoulDualTeams,
 } from '../core/universal/soullink';
 import { InfoCallout } from './Controls';
 import { TeamCoveragePanel } from './TeamCoveragePanel';
@@ -123,13 +130,18 @@ export function LockeTrackerTab({
   const [capIdx, setCapIdx] = useState(0);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  // Co-op real-time SSE room state
+  // Co-op real-time SSE room state (with Team-Scoped Channels for SoulDual 2v2!)
   const [roomCode, setRoomCode] = useState<string>('');
   const [joinInput, setJoinInput] = useState<string>(initialRoomCode || '');
   const [myCoopName, setMyCoopName] = useState<string>(initialPlayerName || 'Matías');
   const [onlineCount, setOnlineCount] = useState<number>(0);
-  const [combatAlert, setCombatAlert] = useState<CoopCombatAlert | null>(null);
+  const [combatAlertsByScope, setCombatAlertsByScope] = useState<Record<string, CoopCombatAlert | null>>({});
+  const [catchCheckinsByScope, setCatchCheckinsByScope] = useState<Record<string, RouteCatchCheckin | null>>({});
+  const [privateTeamView, setPrivateTeamView] = useState<boolean>(true);
   const [alertRouteInput, setAlertRouteInput] = useState<string>('');
+  const [checkinSpeciesDraft, setCheckinSpeciesDraft] = useState<string>('');
+  const [checkinNickDraft, setCheckinNickDraft] = useState<string>('');
+  const [checkinStatusDraft, setCheckinStatusDraft] = useState<'caught' | 'missed' | 'dupes'>('caught');
   const esRef = useRef<EventSource | null>(null);
   const skipNextPushRef = useRef(false);
 
@@ -171,6 +183,46 @@ export function LockeTrackerTab({
   const currentCap = activeCaps[Math.min(capIdx, Math.max(0, activeCaps.length - 1))] || null;
   const activePlayer = activeRun.players[Math.min(selectedPlayerIdx, activeRun.players.length - 1)] || activeRun.players[0];
 
+  // Channel Scope: isolates Equipo A vs Equipo B inside 1 Central Server when in SoulDual 2v2!
+  const activeScope =
+    activeRun.mode === 'souldual_teams'
+      ? activePlayer.teamId
+      : activeRun.mode === 'soullink'
+        ? 'coop'
+        : 'global';
+
+  const visiblePlayers = useMemo(() => {
+    if (activeRun.mode === 'souldual_teams' && privateTeamView) {
+      return activeRun.players.filter((p) => p.teamId === activePlayer.teamId);
+    }
+    return activeRun.players;
+  }, [activeRun, activePlayer.teamId, privateTeamView]);
+
+  // Active combat alert visible to this player: global Dual alert OR own team's scoped alert!
+  const combatAlert: CoopCombatAlert | null =
+    combatAlertsByScope['global']?.active
+      ? combatAlertsByScope['global']
+      : combatAlertsByScope[activeScope]?.active
+        ? combatAlertsByScope[activeScope]
+        : !privateTeamView
+          ? Object.values(combatAlertsByScope).find((a) => a?.active) || null
+          : null;
+
+  const activeCatchCheckin: RouteCatchCheckin | null =
+    catchCheckinsByScope[activeScope]?.active
+      ? catchCheckinsByScope[activeScope]
+      : catchCheckinsByScope['global']?.active
+        ? catchCheckinsByScope['global']
+        : null;
+
+  const alertTargetPlayers = useMemo(() => {
+    if (!combatAlert) return activeRun.players;
+    if (combatAlert.targetTeamId === 'teamA' || combatAlert.targetTeamId === 'teamB') {
+      return activeRun.players.filter((p) => p.teamId === combatAlert.targetTeamId);
+    }
+    return activeRun.players;
+  }, [combatAlert, activeRun.players]);
+
   // Push state to Co-op Room whenever local activeRun changes (unless it came from SSE)
   const pushCoopState = async (nextRun: SoulLinkRun) => {
     if (!roomCode || !serverOnline || skipNextPushRef.current) return;
@@ -210,10 +262,21 @@ export function LockeTrackerTab({
           code: string;
           run: SoulLinkRun;
           combatAlert: CoopCombatAlert | null;
+          combatAlertsByScope?: Record<string, CoopCombatAlert | null>;
+          catchCheckinsByScope?: Record<string, RouteCatchCheckin | null>;
           onlineCount: number;
         };
         setOnlineCount(msg.onlineCount || 1);
-        setCombatAlert(msg.combatAlert || null);
+        if (msg.combatAlertsByScope) {
+          setCombatAlertsByScope(msg.combatAlertsByScope);
+        } else if (msg.combatAlert) {
+          setCombatAlertsByScope({ [msg.combatAlert.targetTeamId || 'global']: msg.combatAlert });
+        } else {
+          setCombatAlertsByScope({});
+        }
+        if (msg.catchCheckinsByScope) {
+          setCatchCheckinsByScope(msg.catchCheckinsByScope);
+        }
         if (msg.run) {
           skipNextPushRef.current = true;
           setRuns((prev) => {
@@ -221,6 +284,15 @@ export function LockeTrackerTab({
             return exists ? prev.map((r) => (r.id === msg.run.id ? msg.run : r)) : [msg.run, ...prev];
           });
           setActiveRunId(msg.run.id);
+          if (initialPlayerName) {
+            const pIdx = msg.run.players.findIndex(
+              (p) => p.name.toLowerCase() === initialPlayerName.toLowerCase()
+            );
+            if (pIdx >= 0) {
+              setSelectedPlayerIdx(pIdx);
+              setMyCoopName(msg.run.players[pIdx].name);
+            }
+          }
           setTimeout(() => {
             skipNextPushRef.current = false;
           }, 50);
@@ -307,11 +379,13 @@ export function LockeTrackerTab({
         : kind === 'duel'
           ? duelLabel
           : 'Entrenador en Ruta');
+    const targetTeamId = kind === 'duel' ? 'global' : activeScope;
     const localAlert: CoopCombatAlert = {
       id: Math.random().toString(36).slice(2, 8),
       triggeredBy: myCoopName || activePlayer.name,
       routeOrBoss: label,
       kind,
+      targetTeamId,
       createdAt: Date.now(),
       readyPlayers: [myCoopName || activePlayer.name],
       active: true,
@@ -324,40 +398,186 @@ export function LockeTrackerTab({
           triggeredBy: localAlert.triggeredBy,
           routeOrBoss: label,
           kind,
+          targetTeamId,
         }),
       });
     } else {
-      setCombatAlert(localAlert);
+      setCombatAlertsByScope((prev) => ({ ...prev, [targetTeamId]: localAlert }));
     }
     setAlertRouteInput('');
   };
 
   const markReadyForCombat = async (playerName: string) => {
+    const targetTeamId = combatAlert?.targetTeamId || activeScope;
     if (roomCode && serverOnline) {
       await fetch(`/api/coop/${roomCode}/ready`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ playerName }),
+        body: JSON.stringify({ playerName, targetTeamId }),
       });
     } else if (combatAlert) {
-      setCombatAlert({
-        ...combatAlert,
-        readyPlayers: combatAlert.readyPlayers.includes(playerName)
-          ? combatAlert.readyPlayers
-          : [...combatAlert.readyPlayers, playerName],
-      });
+      setCombatAlertsByScope((prev) => ({
+        ...prev,
+        [targetTeamId]: {
+          ...combatAlert,
+          readyPlayers: combatAlert.readyPlayers.includes(playerName)
+            ? combatAlert.readyPlayers
+            : [...combatAlert.readyPlayers, playerName],
+        },
+      }));
     }
   };
 
   const clearCombatAlert = async () => {
+    const targetTeamId = combatAlert?.targetTeamId || activeScope;
     if (roomCode && serverOnline) {
       await fetch(`/api/coop/${roomCode}/combat-alert`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clear: true }),
+        body: JSON.stringify({ clear: true, targetTeamId }),
       });
     } else {
-      setCombatAlert(null);
+      setCombatAlertsByScope((prev) => ({ ...prev, [targetTeamId]: null }));
+    }
+  };
+
+  // Route First-Catch Check-in (Simultaneous Reveal + Dupes Clause Check)
+  const startRouteCatchCheckin = async (enc: LinkedRouteEncounter) => {
+    const scope = activeScope;
+    if (roomCode && serverOnline) {
+      await fetch(`/api/coop/${roomCode}/catch-checkin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          op: 'start',
+          targetTeamId: scope,
+          encounterId: enc.id,
+          routeName: enc.route,
+          startedBy: activePlayer.name,
+        }),
+      });
+    } else {
+      const entries: RouteCatchCheckin['entries'] = {};
+      for (const p of visiblePlayers) {
+        entries[p.id] = {
+          playerId: p.id,
+          playerName: p.name,
+          species: '',
+          nickname: '',
+          status: 'pending',
+        };
+      }
+      setCatchCheckinsByScope((prev) => ({
+        ...prev,
+        [scope]: {
+          id: Math.random().toString(36).slice(2, 8),
+          encounterId: enc.id,
+          routeName: enc.route,
+          targetTeamId: scope,
+          startedBy: activePlayer.name,
+          entries,
+          createdAt: Date.now(),
+          active: true,
+        },
+      }));
+    }
+    setCheckinSpeciesDraft('');
+    setCheckinNickDraft('');
+    setCheckinStatusDraft('caught');
+  };
+
+  const submitMyCatchCheckin = async () => {
+    if (!activeCatchCheckin) return;
+    const scope = activeCatchCheckin.targetTeamId;
+    if (roomCode && serverOnline) {
+      await fetch(`/api/coop/${roomCode}/catch-checkin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          op: 'submit',
+          targetTeamId: scope,
+          playerId: activePlayer.id,
+          playerName: activePlayer.name,
+          species: checkinSpeciesDraft.trim(),
+          nickname: checkinNickDraft.trim(),
+          status: checkinStatusDraft,
+        }),
+      });
+    } else {
+      setCatchCheckinsByScope((prev) => {
+        const cur = prev[scope];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [scope]: {
+            ...cur,
+            entries: {
+              ...cur.entries,
+              [activePlayer.id]: {
+                playerId: activePlayer.id,
+                playerName: activePlayer.name,
+                species: checkinSpeciesDraft.trim(),
+                nickname: checkinNickDraft.trim(),
+                status: checkinStatusDraft,
+              },
+            },
+          },
+        };
+      });
+    }
+  };
+
+  const commitCatchCheckin = async (finalStatus: 'team' | 'box' | 'missed' | 'dupes') => {
+    if (!activeCatchCheckin) return;
+    const scope = activeCatchCheckin.targetTeamId;
+    if (roomCode && serverOnline) {
+      await fetch(`/api/coop/${roomCode}/catch-checkin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ op: 'commit', targetTeamId: scope, finalStatus }),
+      });
+    } else {
+      updateRun((r) => ({
+        ...r,
+        encounters: r.encounters.map((enc) => {
+          if (enc.id !== activeCatchCheckin.encounterId) return enc;
+          const nextSlots = enc.slots.map((sl) => {
+            const ent = activeCatchCheckin.entries[sl.playerId];
+            if (!ent) return sl;
+            return {
+              ...sl,
+              species: ent.species || sl.species,
+              nickname: ent.nickname || sl.nickname,
+            };
+          });
+          const nextTeamStatuses = { ...(enc.teamStatuses || {}) };
+          if (scope === 'teamA' || scope === 'teamB') nextTeamStatuses[scope] = finalStatus;
+          else for (const p of r.players) nextTeamStatuses[p.teamId] = finalStatus;
+          return {
+            ...enc,
+            status: scope === 'teamA' || scope === 'teamB' ? enc.status : finalStatus,
+            teamStatuses: nextTeamStatuses,
+            slots: nextSlots,
+          };
+        }),
+      }));
+      setCatchCheckinsByScope((prev) => ({ ...prev, [scope]: null }));
+    }
+    setFeedback(`🎯 Vínculo de ${activeCatchCheckin.routeName} guardado en ${STATUS_META[finalStatus].label}.`);
+    setTimeout(() => setFeedback(null), 3000);
+  };
+
+  const clearCatchCheckin = async () => {
+    if (!activeCatchCheckin) return;
+    const scope = activeCatchCheckin.targetTeamId;
+    if (roomCode && serverOnline) {
+      await fetch(`/api/coop/${roomCode}/catch-checkin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ op: 'clear', targetTeamId: scope }),
+      });
+    } else {
+      setCatchCheckinsByScope((prev) => ({ ...prev, [scope]: null }));
     }
   };
 
@@ -780,7 +1000,7 @@ export function LockeTrackerTab({
               </button>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {activeRun.players.map((p) => {
+              {alertTargetPlayers.map((p) => {
                 const isReady = combatAlert.readyPlayers.includes(p.name);
                 return (
                   <button
@@ -797,11 +1017,130 @@ export function LockeTrackerTab({
                   </button>
                 );
               })}
-              {combatAlert.readyPlayers.length >= activeRun.players.length && (
+              {combatAlert.readyPlayers.length >= alertTargetPlayers.length && (
                 <span className="text-xs font-extrabold text-emerald-300">
                   🔥 ¡TODOS LISTOS! Peleen en paralelo (si cae uno, pulsa 💀 en su ruta).
                 </span>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* LIVE ROUTE FIRST-CATCH CHECK-IN BANNER (Scoped to Team in 2v2!) */}
+        {activeCatchCheckin && activeCatchCheckin.active && (
+          <div className="rounded-xl border-2 border-cyan-400/70 bg-cyan-500/10 p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Target className="h-5 w-5 text-cyan-300 shrink-0" />
+                <div>
+                  <div className="text-xs font-black uppercase tracking-wider text-cyan-300">
+                    🎯 Check-in "Primera Captura" — {activeCatchCheckin.routeName}
+                    {activeRun.mode === 'souldual_teams' ? ` · Canal Privado ${activePlayer.teamName}` : ''}
+                  </div>
+                  <div className="text-[11px] text-slate-300">
+                    Iniciado por {activeCatchCheckin.startedBy} · Cada compañero registra su encuentro antes de confirmar el vínculo.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={clearCatchCheckin}
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] font-bold text-slate-300 hover:text-white"
+              >
+                Cancelar
+              </button>
+            </div>
+
+            {/* My submission bar */}
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/80 p-2.5">
+              <span className="text-xs font-extrabold text-white">Tú ({activePlayer.name}):</span>
+              <input
+                value={checkinSpeciesDraft}
+                onChange={(e) => setCheckinSpeciesDraft(e.target.value)}
+                placeholder="Pokémon aparecido (ej. Gible)"
+                className="flex-1 min-w-[140px] rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white outline-none focus:border-cyan-400"
+              />
+              <input
+                value={checkinNickDraft}
+                onChange={(e) => setCheckinNickDraft(e.target.value)}
+                placeholder="Mote (opcional)"
+                className="w-28 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-slate-200 outline-none"
+              />
+              <select
+                value={checkinStatusDraft}
+                onChange={(e) => setCheckinStatusDraft(e.target.value as 'caught' | 'missed' | 'dupes')}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs font-bold text-cyan-200"
+              >
+                <option value="caught">✅ Capturado</option>
+                <option value="missed">❌ Fallado</option>
+                <option value="dupes">🔄 Dupes</option>
+              </select>
+              <button
+                type="button"
+                onClick={submitMyCatchCheckin}
+                className="rounded-lg bg-cyan-500 hover:bg-cyan-400 px-3 py-1.5 text-xs font-extrabold text-slate-950"
+              >
+                Enviar mi captura
+              </button>
+            </div>
+
+            {/* Entries status & Dupes Clause live detector */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {Object.values(activeCatchCheckin.entries).map((ent) => {
+                const dupeCheck = ent.species
+                  ? detectDupesInRun(activeRun, ent.species, activeCatchCheckin.targetTeamId, activeCatchCheckin.encounterId)
+                  : { isDupe: false, matchedRoutes: [] };
+                return (
+                  <div
+                    key={ent.playerId}
+                    className={`rounded-lg border px-3 py-2 text-xs flex items-center justify-between gap-2 ${
+                      dupeCheck.isDupe
+                        ? 'border-amber-400/70 bg-amber-500/15'
+                        : ent.status === 'pending'
+                          ? 'border-slate-800 bg-slate-950/70 text-slate-400'
+                          : 'border-emerald-500/40 bg-emerald-500/10 text-white'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <span className="font-extrabold">{ent.playerName}: </span>
+                      <span>
+                        {ent.status === 'pending'
+                          ? '⏳ Esperando encuentro...'
+                          : `${ent.species || 'Sin especie'}${ent.nickname ? ` ("${ent.nickname}")` : ''} · ${ent.status}`}
+                      </span>
+                      {dupeCheck.isDupe && (
+                        <div className="text-[10px] font-bold text-amber-300 mt-0.5">
+                          ⚠️ ¡Cláusula Dupes! Ya registrado en: {dupeCheck.matchedRoutes.join(', ')}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => commitCatchCheckin('team')}
+                className="rounded-lg bg-emerald-500 hover:bg-emerald-400 px-3 py-1.5 text-xs font-extrabold text-slate-950"
+              >
+                ✅ Confirmar Vínculo → Equipo
+              </button>
+              <button
+                type="button"
+                onClick={() => commitCatchCheckin('box')}
+                className="rounded-lg border border-sky-500/50 bg-sky-500/15 hover:bg-sky-500/25 px-3 py-1.5 text-xs font-bold text-sky-200"
+              >
+                📦 Confirmar → PC
+              </button>
+              <button
+                type="button"
+                onClick={() => commitCatchCheckin('missed')}
+                className="rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 px-3 py-1.5 text-xs font-bold text-amber-200"
+              >
+                ❌ Marcar Fallado
+              </button>
             </div>
           </div>
         )}
@@ -950,19 +1289,30 @@ export function LockeTrackerTab({
                   </button>
                 </div>
                 {newMode === 'souldual_teams' && (
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <input
                       value={newTeamNames[0]}
                       onChange={(e) => setNewTeamNames([e.target.value, newTeamNames[1]])}
                       placeholder="Nombre Equipo A (P1+P2)"
-                      className="rounded-lg border border-violet-500/40 bg-slate-900 px-2 py-1 text-[11px] font-bold text-violet-200"
+                      className="flex-1 min-w-[120px] rounded-lg border border-violet-500/40 bg-slate-900 px-2 py-1 text-[11px] font-bold text-violet-200"
                     />
                     <input
                       value={newTeamNames[1]}
                       onChange={(e) => setNewTeamNames([newTeamNames[0], e.target.value])}
                       placeholder="Nombre Equipo B (P3+P4)"
-                      className="rounded-lg border border-amber-500/40 bg-slate-900 px-2 py-1 text-[11px] font-bold text-amber-200"
+                      className="flex-1 min-w-[120px] rounded-lg border border-amber-500/40 bg-slate-900 px-2 py-1 text-[11px] font-bold text-amber-200"
                     />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const res = shuffleSoulDualTeams(newPlayerNames, currentSeed, newDistinctSeeds, newTeamNames);
+                        setNewPlayerNames(res.shuffledNames);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-fuchsia-600 hover:bg-fuchsia-500 px-2.5 py-1 text-[11px] font-bold text-white"
+                      title="Sortear parejas al azar"
+                    >
+                      <RefreshCw className="h-3 w-3" /> Reroll
+                    </button>
                   </div>
                 )}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
@@ -1037,7 +1387,7 @@ export function LockeTrackerTab({
                     onClick={() => triggerCombatAlert('route_trainer')}
                     className="rounded-lg bg-amber-600 hover:bg-amber-500 px-3 py-1.5 text-xs font-bold text-white"
                   >
-                    🚨 ¡Me comí un Trainer! (Esperar)
+                    🚨 ¡Me comí un Trainer! ({activeRun.mode === 'souldual_teams' ? activePlayer.teamName : 'Esperar'})
                   </button>
                   <button
                     type="button"
@@ -1046,6 +1396,15 @@ export function LockeTrackerTab({
                   >
                     🏆 ¡Combate de Jefe!
                   </button>
+                  {(activeRun.mode === 'dual' || activeRun.mode === 'souldual_teams') && (
+                    <button
+                      type="button"
+                      onClick={() => triggerCombatAlert('duel')}
+                      className="rounded-lg bg-fuchsia-600 hover:bg-fuchsia-500 px-3 py-1.5 text-xs font-bold text-white"
+                    >
+                      ⚔️ ¡Alerta de Dual Global!
+                    </button>
+                  )}
                 </div>
 
                 {/* Per-player seeds & direct join links */}
@@ -1122,32 +1481,53 @@ export function LockeTrackerTab({
               </div>
             </div>
 
-            {/* Active Player Selector (for .sav sync & Showdown handoff) */}
+            {/* Active Player Selector + SoulDual 2v2 Anti-Spy Private Channel Toggle */}
             {activeRun.players.length > 1 && (
-              <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="text-slate-400 font-bold flex items-center gap-1">
-                  <Users className="h-3.5 w-3.5" /> Jugador activo para .sav / Showdown:
-                </span>
-                {activeRun.players.map((p, idx) => (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-slate-400 font-bold flex items-center gap-1">
+                    <Users className="h-3.5 w-3.5" /> Jugador activo:
+                  </span>
+                  {activeRun.players.map((p, idx) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedPlayerIdx(idx);
+                        setMyCoopName(p.name);
+                      }}
+                      style={{
+                        borderColor: selectedPlayerIdx === idx ? p.color : undefined,
+                      }}
+                      className={`rounded-lg border px-2.5 py-1 font-bold ${
+                        selectedPlayerIdx === idx
+                          ? 'bg-slate-800 text-white'
+                          : 'border-slate-800 bg-slate-950 text-slate-400'
+                      }`}
+                    >
+                      ● {p.name}
+                      {activeRun.mode === 'souldual_teams' ? ` (${p.teamName})` : ''}
+                    </button>
+                  ))}
+                </div>
+
+                {activeRun.mode === 'souldual_teams' && (
                   <button
-                    key={p.id}
                     type="button"
-                    onClick={() => {
-                      setSelectedPlayerIdx(idx);
-                      setMyCoopName(p.name);
-                    }}
-                    style={{
-                      borderColor: selectedPlayerIdx === idx ? p.color : undefined,
-                    }}
-                    className={`rounded-lg border px-2.5 py-1 font-bold ${
-                      selectedPlayerIdx === idx
-                        ? 'bg-slate-800 text-white'
-                        : 'border-slate-800 bg-slate-950 text-slate-400'
+                    onClick={() => setPrivateTeamView((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold ${
+                      privateTeamView
+                        ? 'border-fuchsia-400 bg-fuchsia-500/20 text-fuchsia-200'
+                        : 'border-slate-700 bg-slate-950 text-slate-300'
                     }`}
+                    title="Oculta el equipo del rival antes del Dual dentro del mismo servidor central"
                   >
-                    ● {p.name}
+                    {privateTeamView ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    <span>
+                      {privateTeamView ? `Canal Privado: Solo ${activePlayer.teamName}` : 'Vista Global (Ambos Equipos)'}
+                    </span>
                   </button>
-                ))}
+                )}
               </div>
             )}
 
@@ -1231,32 +1611,44 @@ export function LockeTrackerTab({
                         )}
                       </div>
 
-                      <select
-                        value={enc.status}
-                        onChange={(e) =>
-                          updateEncounter(enc.id, { status: e.target.value as EncounterStatus })
-                        }
-                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold outline-none ${STATUS_META[enc.status].color}`}
-                      >
-                        {(Object.keys(STATUS_META) as EncounterStatus[]).map((k) => (
-                          <option key={k} value={k} className="bg-slate-950 text-slate-100">
-                            {STATUS_META[k].label}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex items-center gap-1.5">
+                        {activeRun.players.length > 1 && enc.status === 'pending' && (
+                          <button
+                            type="button"
+                            onClick={() => startRouteCatchCheckin(enc)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 px-2 py-1 text-[10px] font-bold text-cyan-200"
+                            title="Abrir check-in simultáneo de primera captura en esta ruta"
+                          >
+                            <Target className="h-3 w-3" /> Check-in
+                          </button>
+                        )}
+                        <select
+                          value={enc.status}
+                          onChange={(e) =>
+                            updateEncounter(enc.id, { status: e.target.value as EncounterStatus })
+                          }
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold outline-none ${STATUS_META[enc.status].color}`}
+                        >
+                          {(Object.keys(STATUS_META) as EncounterStatus[]).map((k) => (
+                            <option key={k} value={k} className="bg-slate-950 text-slate-100">
+                              {STATUS_META[k].label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
 
-                    {/* Per-player linked slots */}
+                    {/* Per-player linked slots (scoped to own team when Private View is ON in SoulDual 2v2!) */}
                     <div
                       className={`grid gap-2 ${
-                        activeRun.players.length === 1
+                        visiblePlayers.length === 1
                           ? 'grid-cols-1'
-                          : activeRun.players.length === 2
+                          : visiblePlayers.length === 2
                             ? 'grid-cols-1 md:grid-cols-2'
                             : 'grid-cols-1 md:grid-cols-3'
                       }`}
                     >
-                      {activeRun.players.map((pl) => {
+                      {visiblePlayers.map((pl) => {
                         const slot = enc.slots.find((s) => s.playerId === pl.id) || {
                           playerId: pl.id,
                           species: '',

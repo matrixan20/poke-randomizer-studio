@@ -66,8 +66,45 @@ export interface CoopCombatAlert {
   triggeredBy: string;
   routeOrBoss: string;
   kind: 'route_trainer' | 'gym_boss' | 'duel';
+  /** Channel scope: 'global' for Duals/FFA, 'coop' for SoulLink, 'teamA' or 'teamB' for SoulDual 2v2 */
+  targetTeamId?: string;
   createdAt: number;
   readyPlayers: string[];
+  active: boolean;
+}
+
+export interface PlayerPackInfo {
+  playerId: string;
+  playerName: string;
+  teamId: string;
+  teamName: string;
+  seed: string;
+  romFileName: string;
+  sizeBytes: number;
+  romUrl: string;
+  guideUrl: string | null;
+  logUrl: string | null;
+  starters: string[];
+  levelCapsCount: number;
+  generatedAt: number;
+}
+
+export interface RouteCatchCheckinEntry {
+  playerId: string;
+  playerName: string;
+  species: string;
+  nickname: string;
+  status: 'pending' | 'caught' | 'missed' | 'dupes';
+}
+
+export interface RouteCatchCheckin {
+  id: string;
+  encounterId: string;
+  routeName: string;
+  targetTeamId: string; // 'coop' | 'teamA' | 'teamB' | 'global'
+  startedBy: string;
+  entries: Record<string, RouteCatchCheckinEntry>;
+  createdAt: number;
   active: boolean;
 }
 
@@ -134,6 +171,66 @@ export function derivePlayerSeed(
     .replace(/[^A-Z0-9]/g, '')
     .slice(0, 6);
   return `${cleanBase}-P${playerIndex + 1}${tag ? `-${tag}` : ''}`;
+}
+
+/**
+ * Randomly shuffles players into balanced 2v2 teams (SoulDual) using Fisher-Yates,
+ * preserving names while reassigning teamA/teamB and regenerating derived player seeds.
+ */
+export function shuffleSoulDualTeams(
+  playerNames: string[],
+  baseSeed: string,
+  distinctSeeds: boolean,
+  teamNames: [string, string] = ['Equipo A', 'Equipo B']
+): { shuffledNames: string[]; players: LockePlayer[] } {
+  const pool = [...playerNames.slice(0, 4)];
+  while (pool.length < 4) pool.push(`Jugador ${pool.length + 1}`);
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  const teamA = teamNames[0]?.trim() || 'Equipo A';
+  const teamB = teamNames[1]?.trim() || 'Equipo B';
+  const players: LockePlayer[] = pool.map((name, i) => ({
+    id: `p${i + 1}`,
+    name: name.trim() || `Jugador ${i + 1}`,
+    color: PLAYER_COLORS[i % PLAYER_COLORS.length],
+    teamId: i < 2 ? 'teamA' : 'teamB',
+    teamName: i < 2 ? teamA : teamB,
+    playerSeed: derivePlayerSeed(baseSeed, name, i, distinctSeeds),
+  }));
+  return { shuffledNames: players.map((p) => p.name), players };
+}
+
+/**
+ * Checks whether a species has already been caught/registered in this run
+ * (scoped to the player's team in SoulDual 2v2 or the whole group in SoulLink)
+ * to assist with the Dupes Clause during First-Catch Check-in!
+ */
+export function detectDupesInRun(
+  run: SoulLinkRun,
+  species: string,
+  scopeTeamId?: string,
+  excludeEncounterId?: string
+): { isDupe: boolean; matchedRoutes: string[] } {
+  const norm = species.trim().toLowerCase();
+  if (!norm) return { isDupe: false, matchedRoutes: [] };
+  const teamPlayerIds = scopeTeamId && scopeTeamId !== 'global' && scopeTeamId !== 'coop'
+    ? new Set(run.players.filter((p) => p.teamId === scopeTeamId).map((p) => p.id))
+    : new Set(run.players.map((p) => p.id));
+
+  const matchedRoutes: string[] = [];
+  for (const enc of run.encounters) {
+    if (excludeEncounterId && enc.id === excludeEncounterId) continue;
+    for (const sl of enc.slots) {
+      if (!teamPlayerIds.has(sl.playerId)) continue;
+      if (sl.species.trim().toLowerCase() === norm) {
+        matchedRoutes.push(enc.route);
+        break;
+      }
+    }
+  }
+  return { isDupe: matchedRoutes.length > 0, matchedRoutes };
 }
 
 export function createSoulLinkRun(params: {

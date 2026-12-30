@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Backpack,
   BookOpen,
@@ -38,6 +38,7 @@ import { LevelCapsTab } from './components/LevelCapsTab';
 import { LockeTrackerTab } from './components/LockeTrackerTab';
 import { PatcherTab } from './components/PatcherTab';
 import { PokeInfoTab } from './components/PokeInfoTab';
+import { ActiveRoomSnapshot, SessionLobbyPanel } from './components/SessionLobbyPanel';
 import { ShowdownTab } from './components/ShowdownTab';
 import { randomizePlatinumOffline } from './core/platinum/randomizer';
 import { generateRandomSeed } from './core/platinum/rng';
@@ -53,6 +54,7 @@ import {
   decodeUniversalCode,
   encodeUniversalCode,
 } from './core/universal/settings';
+import { RunMode, createSoulLinkRun } from './core/universal/soullink';
 
 type MainTab = 'randomizer' | 'caps' | 'tracker' | 'pokeinfo' | 'showdown' | 'patcher';
 
@@ -61,6 +63,9 @@ interface ServerStatus {
   engine: string;
   javaAvailable: boolean;
   xdeltaAvailable: boolean;
+  cloudflaredAvailable?: boolean;
+  tunnelRunning?: boolean;
+  publicUrl?: string | null;
   lanUrls: string[];
   port: number;
 }
@@ -88,6 +93,18 @@ export default function App() {
   const [joinedRoomBanner, setJoinedRoomBanner] = useState<string | null>(null);
   const [urlRoomInfo, setUrlRoomInfo] = useState<{ code: string; player: string }>({ code: '', player: '' });
 
+  // Server-First Multiplayer Session Lobby State
+  const [sessionMode, setSessionMode] = useState<'solo' | 'dual' | 'soullink'>('solo');
+  const [playerCount, setPlayerCount] = useState<2 | 3 | 4>(2);
+  const [dualByTeams, setDualByTeams] = useState(true);
+  const [distinctSeeds, setDistinctSeeds] = useState(true);
+  const [playerNames, setPlayerNames] = useState<string[]>(['Matías', 'Pancho', 'Jugador 3', 'Jugador 4']);
+  const [teamNames, setTeamNames] = useState<[string, string]>(['Equipo A', 'Equipo B']);
+  const [activeRoom, setActiveRoom] = useState<ActiveRoomSnapshot | null>(null);
+  const [myPlayerName, setMyPlayerName] = useState<string>('Matías');
+  const [tunnelBusy, setTunnelBusy] = useState(false);
+  const lobbyEsRef = useRef<EventSource | null>(null);
+
   const [romFile, setRomFile] = useState<File | null>(null);
   const [detected, setDetected] = useState<DetectedRom | null>(null);
   const [romError, setRomError] = useState<string | null>(null);
@@ -107,6 +124,32 @@ export default function App() {
   const [importCode, setImportCode] = useState('');
   const [codeFeedback, setCodeFeedback] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  const subscribeLobbyRoom = (code: string, playerNameHint = '') => {
+    if (lobbyEsRef.current) {
+      lobbyEsRef.current.close();
+      lobbyEsRef.current = null;
+    }
+    const clean = code.trim().toUpperCase();
+    if (!clean) return;
+    const es = new EventSource(`/api/coop/${clean}/stream`);
+    es.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data) as ActiveRoomSnapshot;
+        if (msg?.code && msg?.run) {
+          setActiveRoom(msg);
+          if (msg.publicUrl) {
+            setServerStatus((prev) => (prev ? { ...prev, publicUrl: msg.publicUrl, tunnelRunning: true } : prev));
+          }
+          if (playerNameHint) setMyPlayerName(playerNameHint);
+          setUrlRoomInfo({ code: msg.code, player: playerNameHint || myPlayerName });
+        }
+      } catch {
+        // ignore parse errors
+      }
+    };
+    lobbyEsRef.current = es;
+  };
 
   // Auto-detect Universal Local/LAN Server (Gen 1-7 UPR-FVX) & auto-join ?room=SL-XXXX&player=... links!
   useEffect(() => {
@@ -135,15 +178,17 @@ export default function App() {
         setServerStatus(data as ServerStatus);
         if (qRoom) {
           setUrlRoomInfo({ code: qRoom, player: qPlayer });
+          if (qPlayer) setMyPlayerName(qPlayer);
           try {
             const rRoom = await fetch(`/api/coop/${encodeURIComponent(qRoom)}`);
             if (rRoom.ok) {
-              const roomData = await rRoom.json();
+              const roomData = (await rRoom.json()) as ActiveRoomSnapshot;
+              setActiveRoom(roomData);
+              subscribeLobbyRoom(qRoom, qPlayer);
               if (roomData.settingsCode) {
                 const decoded = decodeUniversalCode(roomData.settingsCode);
                 const matchedPlayer = (roomData.run?.players || []).find(
-                  (p: { name: string; playerSeed?: string }) =>
-                    p.name.toLowerCase() === qPlayer.toLowerCase()
+                  (p) => p.name.toLowerCase() === qPlayer.toLowerCase()
                 );
                 const pSeed = matchedPlayer?.playerSeed || decoded.seed;
                 setSettings({ ...decoded, seed: pSeed });
@@ -163,6 +208,7 @@ export default function App() {
       });
     return () => {
       alive = false;
+      if (lobbyEsRef.current) lobbyEsRef.current.close();
     };
   }, []);
 
@@ -200,6 +246,101 @@ export default function App() {
     }
   };
 
+  const effectiveRunMode: RunMode =
+    sessionMode === 'solo'
+      ? 'solo'
+      : sessionMode === 'soullink'
+        ? 'soullink'
+        : playerCount === 4 && dualByTeams
+          ? 'souldual_teams'
+          : 'dual';
+
+  const handleToggleTunnel = async () => {
+    setTunnelBusy(true);
+    setRomError(null);
+    try {
+      const isRunning = Boolean(serverStatus?.publicUrl);
+      const resp = await fetch(isRunning ? '/api/tunnel/stop' : '/api/tunnel/start', { method: 'POST' });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Error cambiando el Túnel Online');
+      setServerStatus((prev) =>
+        prev ? { ...prev, publicUrl: data.publicUrl || null, tunnelRunning: Boolean(data.tunnelRunning) } : prev
+      );
+    } catch (err) {
+      setRomError(err instanceof Error ? err.message : 'No se pudo activar el Túnel Online.');
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
+
+  const handleCreateLobbyRoom = async (): Promise<ActiveRoomSnapshot | null> => {
+    const presetId = detected?.levelCapPresetId || 'platinum';
+    const names = playerNames.slice(0, playerCount);
+    const run = createSoulLinkRun({
+      presetId,
+      mode: effectiveRunMode,
+      distinctSeeds,
+      seed: settings.seed,
+      playerNames: names,
+      teamNames,
+    });
+    const resp = await fetch('/api/coop/rooms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        run,
+        settingsCode: encodeUniversalCode(settings),
+        gameName: detected?.gameName || '',
+      }),
+    });
+    const data = (await resp.json()) as ActiveRoomSnapshot & { error?: string };
+    if (!resp.ok) throw new Error(data.error || 'No se pudo crear la sala');
+    const hostName = names[0]?.trim() || 'Jugador 1';
+    setActiveRoom(data);
+    setMyPlayerName(hostName);
+    setUrlRoomInfo({ code: data.code, player: hostName });
+    subscribeLobbyRoom(data.code, hostName);
+    setJoinedRoomBanner(`🚀 Sala ${data.code} creada (${data.run.players.length} jugadores). Comparte los links o genera los packs abajo.`);
+    return data;
+  };
+
+  const handleJoinLobbyRoom = async (code: string, playerName: string) => {
+    setRomError(null);
+    const clean = code.trim().toUpperCase();
+    const resp = await fetch(`/api/coop/${encodeURIComponent(clean)}`);
+    const data = (await resp.json()) as ActiveRoomSnapshot & { error?: string };
+    if (!resp.ok) {
+      setRomError(data.error || `Sala ${clean} no encontrada.`);
+      return;
+    }
+    setActiveRoom(data);
+    const resolvedName = playerName || data.run.players[0]?.name || 'Jugador';
+    setMyPlayerName(resolvedName);
+    setUrlRoomInfo({ code: clean, player: resolvedName });
+    subscribeLobbyRoom(clean, resolvedName);
+    if (data.settingsCode) {
+      try {
+        const decoded = decodeUniversalCode(data.settingsCode);
+        const matched = data.run.players.find((p) => p.name.toLowerCase() === resolvedName.toLowerCase());
+        setSettings(matched?.playerSeed ? { ...decoded, seed: matched.playerSeed } : decoded);
+        setPreset('custom');
+      } catch {
+        // ignore
+      }
+    }
+    setJoinedRoomBanner(`🔗 Conectado a la Sala ${clean} como ${resolvedName}.`);
+  };
+
+  const handleLeaveLobbyRoom = () => {
+    if (lobbyEsRef.current) {
+      lobbyEsRef.current.close();
+      lobbyEsRef.current = null;
+    }
+    setActiveRoom(null);
+    setJoinedRoomBanner(null);
+    setUrlRoomInfo({ code: '', player: '' });
+  };
+
   const handleRandomize = async () => {
     if (!romFile || !detected) return;
     setBusy(true);
@@ -207,7 +348,84 @@ export default function App() {
     setRomError(null);
 
     try {
-      if (isServerUniversal) {
+      const isMultiplayerServerRun = isServerUniversal && (Boolean(activeRoom) || sessionMode !== 'solo');
+
+      if (isMultiplayerServerRun) {
+        let roomToUse = activeRoom;
+        if (!roomToUse) {
+          setProgress({ pct: 12, msg: 'Creando Sala Central en el servidor...' });
+          roomToUse = await handleCreateLobbyRoom();
+        }
+        if (!roomToUse) throw new Error('No se pudo inicializar la sala multijugador.');
+
+        const settingsJson = JSON.stringify(settings);
+        const bytes = new TextEncoder().encode(settingsJson);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        const settingsB64 = btoa(bin);
+
+        setProgress({
+          pct: 35,
+          msg: `Generando Packs individuales (${roomToUse.run.players.length} jugadores: ROM + Guía + Log) en Sala ${roomToUse.code}...`,
+        });
+
+        const resp = await fetch(`/api/coop/${encodeURIComponent(roomToUse.code)}/generate-packs`, {
+          method: 'POST',
+          headers: {
+            'X-Filename': encodeURIComponent(romFile.name),
+            'X-Settings-B64': settingsB64,
+            'X-Target-Gen': String(detected.generation || 7),
+            'X-GameName': encodeURIComponent(detected.gameName),
+          },
+          body: romFile,
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          throw new Error(data.error || 'Error generando los packs multijugador en UPR-FVX');
+        }
+        setActiveRoom(data as ActiveRoomSnapshot);
+        setProgress({ pct: 100, msg: `¡Packs listos para los ${data.run.players.length} jugadores en Sala ${data.code}!` });
+
+        // Also populate output card with current player's own pack so Level Caps / Showdown tabs work immediately
+        const firstPack =
+          Object.values((data.packs || {}) as Record<string, {
+            playerName: string;
+            seed: string;
+            romFileName: string;
+            sizeBytes: number;
+            romUrl: string;
+            guideUrl: string | null;
+            logUrl: string | null;
+            starters: string[];
+          }>).find((p) => p.playerName.toLowerCase() === myPlayerName.toLowerCase()) ||
+          Object.values((data.packs || {}) as Record<string, {
+            playerName: string;
+            seed: string;
+            romFileName: string;
+            sizeBytes: number;
+            romUrl: string;
+            guideUrl: string | null;
+            logUrl: string | null;
+            starters: string[];
+          }>)[0];
+
+        if (firstPack) {
+          setOutput({
+            suggestedFileName: firstPack.romFileName,
+            sizeBytes: firstPack.sizeBytes,
+            elapsedMs: 0,
+            seed: firstPack.seed,
+            starters: firstPack.starters || [],
+            levelCaps: [],
+            appliedTweaks: [`Sala ${data.code}: ${Object.keys(data.packs || {}).length} packs generados`],
+            overviewLines: [],
+            spoilerText: '',
+            downloadUrl: firstPack.romUrl,
+            logUrl: firstPack.logUrl,
+            guideUrl: firstPack.guideUrl,
+          });
+        }
+      } else if (isServerUniversal) {
         setProgress({
           pct: 25,
           msg: `Enviando ${detected.gameName} al motor universal UPR-FVX (Gen ${detected.generation || '1-7'})...`,
@@ -360,10 +578,10 @@ export default function App() {
               </div>
               <div className="min-w-0">
                 <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-white truncate">
-                  PokeRandomizer Studio v2
+                  PokeRandomizer Studio v2.4
                 </h1>
                 <p className="text-[11px] text-slate-400 truncate">
-                  Universal Gen 1–7 (GB · GBA · NDS · 3DS) · UI fácil + potencia UPR-FVX
+                  Servidor Multijugador &amp; Universal Gen 1–7 · Packs por jugador · SoulLink / Dual / 2v2
                 </p>
               </div>
             </div>
@@ -459,9 +677,9 @@ export default function App() {
             shareCode={shareCode}
             lastSpoilerText={output?.spoilerText || ''}
             serverOnline={Boolean(serverStatus?.online)}
-            lanBaseUrl={serverStatus?.lanUrls?.[0] || ''}
-            initialRoomCode={urlRoomInfo.code}
-            initialPlayerName={urlRoomInfo.player}
+            lanBaseUrl={serverStatus?.publicUrl || serverStatus?.lanUrls?.[0] || ''}
+            initialRoomCode={activeRoom?.code || urlRoomInfo.code}
+            initialPlayerName={myPlayerName || urlRoomInfo.player}
             onApplyPlayerSeed={(pSeed) => {
               updateSetting('seed', pSeed);
               setActiveTab('randomizer');
@@ -586,11 +804,42 @@ export default function App() {
               )}
             </section>
 
-            {/* STEP 2: PRESETS & SEED / DUALOCKE CODE */}
+            {/* STEP 2: SERVER-FIRST SESSION MODE & MULTIPLAYER LOBBY */}
+            <SessionLobbyPanel
+              serverOnline={Boolean(serverStatus?.online)}
+              lanBaseUrl={serverStatus?.lanUrls?.[0] || ''}
+              publicUrl={serverStatus?.publicUrl || null}
+              tunnelBusy={tunnelBusy}
+              onToggleTunnel={handleToggleTunnel}
+              sessionMode={sessionMode}
+              setSessionMode={setSessionMode}
+              playerCount={playerCount}
+              setPlayerCount={setPlayerCount}
+              dualByTeams={dualByTeams}
+              setDualByTeams={setDualByTeams}
+              distinctSeeds={distinctSeeds}
+              setDistinctSeeds={setDistinctSeeds}
+              playerNames={playerNames}
+              setPlayerNames={setPlayerNames}
+              teamNames={teamNames}
+              setTeamNames={setTeamNames}
+              baseSeed={settings.seed}
+              activeRoom={activeRoom}
+              myPlayerName={myPlayerName}
+              setMyPlayerName={setMyPlayerName}
+              onCreateRoom={async () => {
+                await handleCreateLobbyRoom();
+              }}
+              onJoinRoom={handleJoinLobbyRoom}
+              onLeaveRoom={handleLeaveLobbyRoom}
+              onOpenTracker={() => setActiveTab('tracker')}
+            />
+
+            {/* STEP 3: PRESETS & SEED / DUALOCKE CODE */}
             <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-bold uppercase tracking-wider text-violet-400">
-                  Paso 2 · Presets de 1 Clic y Semilla (Dualocke / Soul Link)
+                  Paso 3 · Presets de 1 Clic y Semilla Base
                 </div>
                 {preset === 'custom' && (
                   <span className="rounded-full bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 text-[11px] font-bold text-amber-300">
@@ -1756,7 +2005,13 @@ export default function App() {
                   className="w-full sm:w-auto flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 via-fuchsia-600 to-indigo-600 px-6 py-3.5 text-sm font-extrabold text-white shadow-lg shadow-violet-600/30 disabled:opacity-40 disabled:cursor-not-allowed hover:brightness-110 active:scale-[0.99] transition-all"
                 >
                   <Dices className="h-4 w-4" />
-                  <span>{canRunNow ? 'Randomizar ROM Ahora' : 'Selecciona una ROM compatible arriba'}</span>
+                  <span>
+                    {!canRunNow
+                      ? 'Selecciona una ROM compatible arriba'
+                      : isServerUniversal && (Boolean(activeRoom) || sessionMode !== 'solo')
+                        ? `Generar Packs para Toda la Sala (${activeRoom ? activeRoom.run.players.length : playerCount}P)`
+                        : 'Randomizar ROM Ahora'}
+                  </span>
                 </button>
               </>
             )}

@@ -1,8 +1,10 @@
-// PokeRandomizer Studio v2 — Universal Gen 1-7 Local & LAN Wi-Fi Server
+// PokeRandomizer Studio v2.4 — Universal Multiplayer-First Server (Gen 1–7 + LAN + Online Tunnel)
 // Powers GB, GBC, GBA, NDS (Pt/HGSS/BW2) & 3DS (XY/ORAS/SM/USUM) via bundled UPR-FVX v1.6.4 + Java 25,
-// plus native xdelta3 / BPS / IPS ROM patching with streaming file uploads (supports up to 4.5GB 3DS ROMs).
+// native xdelta3 / BPS / IPS ROM patching, per-player Multi-Mode Pack Generation (ROM + Guide + Log),
+// Scoped Channels for SoulLink / Dualocke / SoulDual 2v2 inside ONE Central Room,
+// Live Route First-Catch Check-in, Room Disk Persistence, and 1-Click Cloudflare Online Tunnel.
 
-import { execFile } from 'node:child_process';
+import { ChildProcess, execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -13,8 +15,13 @@ import { promisify } from 'node:util';
 import { applyRomPatch } from '../src/core/patcher/romPatcher';
 import { hashSeed } from '../src/core/platinum/rng';
 import { generateAntiSpoilerGuideHtml, parseGuideFromLog } from '../src/core/universal/guideGenerator';
-import { UniversalSettings } from '../src/core/universal/settings';
-import { CoopCombatAlert, SoulLinkRun } from '../src/core/universal/soullink';
+import { UniversalSettings, encodeUniversalCode } from '../src/core/universal/settings';
+import {
+  CoopCombatAlert,
+  PlayerPackInfo,
+  RouteCatchCheckin,
+  SoulLinkRun,
+} from '../src/core/universal/soullink';
 import { encodeToUprFvxSettingsString } from '../src/core/universal/uprFvxEncoder';
 
 const execFileAsync = promisify(execFile);
@@ -27,9 +34,13 @@ const UPR_DIR = path.join(ENGINE_DIR, 'upr-fvx');
 const JAVA_BIN = path.join(UPR_DIR, 'java', 'bin', 'java.exe');
 const UPR_JAR = path.join(UPR_DIR, 'UPR-FVX.jar');
 const XDELTA_BIN = path.join(ENGINE_DIR, 'tools', 'xdelta3.exe');
+const CLOUDFLARED_BIN = path.join(ENGINE_DIR, 'tools', 'cloudflared.exe');
 const TMP_ROOT = path.join(ENGINE_DIR, 'jobs');
+const ROOMS_DIR = path.join(ENGINE_DIR, 'rooms');
 
 fs.mkdirSync(TMP_ROOT, { recursive: true });
+fs.mkdirSync(ROOMS_DIR, { recursive: true });
+fs.mkdirSync(path.join(ENGINE_DIR, 'tools'), { recursive: true });
 
 const PORT = Number(process.env.PORT || 4173);
 
@@ -43,22 +54,131 @@ interface JobRecord {
   guideFileName?: string;
   patchedPath?: string;
   patchedFileName?: string;
+  keepLonger?: boolean; // true for room multiplayer packs
   createdAt: number;
 }
 
 const jobs = new Map<string, JobRecord>();
 const patchUploads = new Map<string, { romPath: string; romName: string; createdAt: number }>();
 
-// Real-time SoulLink / Dualocke / TriSoulLink / 2v2 Co-op Rooms (SSE — zero extra dependencies)
+// 1-Click Cloudflare Quick Tunnel state (zero account, zero router port forwarding!)
+let tunnelProc: ChildProcess | null = null;
+let publicTunnelUrl: string | null = null;
+let tunnelLastError: string | null = null;
+
+// Real-time Central Room supporting Solo / Dualocke / SoulLink / SoulDual 2v2 with Scoped Channels!
 interface CoopRoom {
   code: string;
   run: SoulLinkRun;
-  settingsCode: string; // Shared PRS2-... rules code for all players!
-  combatAlert: CoopCombatAlert | null;
+  settingsCode: string; // Shared PRS2-... rules code for all players
+  gameName: string;
+  packs: Record<string, PlayerPackInfo>; // playerId -> personal ROM + Guide + Log download pack
+  packGenStatus?: { active: boolean; current: number; total: number; message: string } | null;
+  combatAlertsByScope: Record<string, CoopCombatAlert | null>;
+  catchCheckinsByScope: Record<string, RouteCatchCheckin | null>;
   clients: Set<http.ServerResponse>;
   updatedAt: number;
 }
+
+interface PersistedRoomSnapshot {
+  code: string;
+  run: SoulLinkRun;
+  settingsCode: string;
+  gameName: string;
+  packs: Record<string, PlayerPackInfo>;
+  jobRecords: JobRecord[];
+  updatedAt: number;
+}
+
 const coopRooms = new Map<string, CoopRoom>();
+
+function saveRoomToDisk(room: CoopRoom): void {
+  try {
+    const relatedJobs: JobRecord[] = [];
+    for (const pack of Object.values(room.packs)) {
+      const m = pack.romUrl.match(/\/api\/download\/([^/]+)\//);
+      if (m && jobs.has(m[1])) {
+        relatedJobs.push(jobs.get(m[1])!);
+      }
+    }
+    const snap: PersistedRoomSnapshot = {
+      code: room.code,
+      run: room.run,
+      settingsCode: room.settingsCode,
+      gameName: room.gameName,
+      packs: room.packs,
+      jobRecords: relatedJobs,
+      updatedAt: room.updatedAt,
+    };
+    fs.writeFileSync(path.join(ROOMS_DIR, `${room.code}.json`), JSON.stringify(snap, null, 2), 'utf8');
+  } catch {
+    // ignore disk persistence failures
+  }
+}
+
+function loadPersistedRooms(): void {
+  try {
+    for (const file of fs.readdirSync(ROOMS_DIR)) {
+      if (!file.endsWith('.json')) continue;
+      const raw = JSON.parse(fs.readFileSync(path.join(ROOMS_DIR, file), 'utf8')) as PersistedRoomSnapshot;
+      if (!raw?.code || !raw?.run) continue;
+      const validPacks: Record<string, PlayerPackInfo> = {};
+      for (const j of raw.jobRecords || []) {
+        if (j?.id && j.romPath && fs.existsSync(j.romPath)) {
+          jobs.set(j.id, j);
+        }
+      }
+      for (const [pid, pack] of Object.entries(raw.packs || {})) {
+        const m = pack.romUrl.match(/\/api\/download\/([^/]+)\//);
+        if (m && jobs.has(m[1])) {
+          validPacks[pid] = pack;
+        }
+      }
+      coopRooms.set(raw.code.toUpperCase(), {
+        code: raw.code.toUpperCase(),
+        run: raw.run,
+        settingsCode: raw.settingsCode || '',
+        gameName: raw.gameName || '',
+        packs: validPacks,
+        packGenStatus: null,
+        combatAlertsByScope: {},
+        catchCheckinsByScope: {},
+        clients: new Set(),
+        updatedAt: raw.updatedAt || Date.now(),
+      });
+    }
+  } catch {
+    // ignore corrupt files
+  }
+}
+
+loadPersistedRooms();
+
+function getPrimaryCombatAlert(room: CoopRoom): CoopCombatAlert | null {
+  if (room.combatAlertsByScope['global']?.active) return room.combatAlertsByScope['global'];
+  if (room.combatAlertsByScope['coop']?.active) return room.combatAlertsByScope['coop'];
+  for (const a of Object.values(room.combatAlertsByScope)) {
+    if (a?.active) return a;
+  }
+  return null;
+}
+
+function serializeRoomPayload(room: CoopRoom) {
+  return {
+    code: room.code,
+    run: room.run,
+    settingsCode: room.settingsCode,
+    gameName: room.gameName,
+    packs: room.packs,
+    packGenStatus: room.packGenStatus || null,
+    combatAlert: getPrimaryCombatAlert(room),
+    combatAlertsByScope: room.combatAlertsByScope,
+    catchCheckinsByScope: room.catchCheckinsByScope,
+    onlineCount: room.clients.size,
+    publicUrl: publicTunnelUrl,
+    updatedAt: room.updatedAt,
+  };
+}
 
 function readJsonBody<T>(req: http.IncomingMessage): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -76,14 +196,7 @@ function readJsonBody<T>(req: http.IncomingMessage): Promise<T> {
 }
 
 function broadcastCoopRoom(room: CoopRoom): void {
-  const payload = `data: ${JSON.stringify({
-    code: room.code,
-    run: room.run,
-    settingsCode: room.settingsCode,
-    combatAlert: room.combatAlert,
-    onlineCount: room.clients.size,
-    updatedAt: room.updatedAt,
-  })}\n\n`;
+  const payload = `data: ${JSON.stringify(serializeRoomPayload(room))}\n\n`;
   for (const client of room.clients) {
     try {
       client.write(payload);
@@ -203,6 +316,270 @@ async function zipDirectory(srcDir: string, zipOutPath: string): Promise<void> {
   }
 }
 
+interface SingleRandomizeResult {
+  jobId: string;
+  suggestedFileName: string;
+  sizeBytes: number;
+  elapsedMs: number;
+  downloadUrl: string;
+  logUrl: string | null;
+  guideUrl: string;
+  evolutionChangesCount: number;
+  seed: string;
+  starters: string[];
+  levelCaps: { leader: string; cap: number }[];
+  appliedTweaks: string[];
+  overviewLines: string[];
+  spoilerPreview: string;
+  consoleOut: string;
+}
+
+/**
+ * Core UPR-FVX pipeline shared by Solo (/api/randomize) AND Multiplayer Room Pack Generator!
+ */
+async function runUprRandomizeForSeed(params: {
+  inPath: string;
+  origName: string;
+  settings: UniversalSettings;
+  targetGen: number;
+  playerTag?: string;
+  keepLonger?: boolean;
+}): Promise<SingleRandomizeResult> {
+  const t0 = Date.now();
+  const { inPath, origName, settings, targetGen, playerTag, keepLonger } = params;
+  const jobId = crypto.randomBytes(6).toString('hex');
+  const jobDir = path.join(TMP_ROOT, jobId);
+  fs.mkdirSync(jobDir, { recursive: true });
+
+  const is3ds = /\.(3ds|cia|cxi)$/i.test(origName);
+  const saveAsLayeredFs = is3ds && settings.output3dsLayeredFs;
+  const ext = path.extname(origName) || '.nds';
+  const baseNoExt = origName.slice(0, origName.length - ext.length);
+  const safeSeed = (settings.seed || 'SEED').replace(/[^a-zA-Z0-9_-]/g, '');
+  const cleanTag = playerTag ? `_${playerTag.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 14)}` : '';
+
+  const outBasePath = saveAsLayeredFs
+    ? path.join(jobDir, `${baseNoExt}${cleanTag}_RAND_${safeSeed}_LayeredFS`)
+    : path.join(jobDir, `${baseNoExt}${cleanTag}_RAND_${safeSeed}${ext}`);
+
+  const uprSettingsStr = encodeToUprFvxSettingsString(settings, baseNoExt, targetGen);
+  const numericSeed = String(hashSeed(settings.seed || String(Date.now())));
+
+  const args = [
+    is3ds ? '-Xmx4096M' : '-Xmx2048M',
+    '-jar',
+    UPR_JAR,
+    'cli',
+    '-i',
+    inPath,
+    '-o',
+    outBasePath,
+    '-S',
+    uprSettingsStr,
+    '-z',
+    numericSeed,
+    '-l',
+  ];
+  if (saveAsLayeredFs) {
+    args.push('-d');
+  }
+
+  let stdout = '';
+  let stderr = '';
+  try {
+    const resExec = await execFileAsync(JAVA_BIN, args, {
+      cwd: UPR_DIR,
+      maxBuffer: 20 * 1024 * 1024,
+    });
+    stdout = resExec.stdout;
+    stderr = resExec.stderr;
+  } catch (execErr: unknown) {
+    const e = execErr as { stdout?: string; stderr?: string; message?: string };
+    const rawErr = `${e.stderr || ''}\n${e.stdout || ''}`.trim();
+    let friendly = 'UPR-FVX no pudo randomizar esta ROM.';
+    if (rawErr.includes('formeNumber')) {
+      friendly =
+        'Esta ROM hack modificó índices de formas internas que UPR-FVX no reconoce (ej. Sacred Gold hack español). Prueba con la ROM base limpia (HeartGold/SoulSilver/Platino/Rubí Omega) o usa el modo Offline para Platino/Renegade Platinum.';
+    } else if (rawErr.includes('Could not load') || rawErr.includes('NOT_SUPPORTED')) {
+      friendly =
+        'Formato o ROM no reconocida por UPR-FVX. Verifica que sea un juego de Gen 1–7 (.gb, .gbc, .gba, .nds, .3ds, .cia, .cxi) desencriptado.';
+    } else if (rawErr.includes('encrypted') || rawErr.includes('Encrypted')) {
+      friendly = 'Esta ROM de 3DS está encriptada. Necesitas una ROM desencriptada (para Citra/Azahar).';
+    }
+    const err = new Error(friendly) as Error & { detail?: string; status?: number };
+    err.detail = rawErr.slice(0, 1200);
+    err.status = 422;
+    throw err;
+  }
+
+  let finalRomPath = outBasePath;
+  let finalFileName = path.basename(outBasePath);
+
+  if (saveAsLayeredFs && fs.existsSync(outBasePath) && fs.statSync(outBasePath).isDirectory()) {
+    const zipPath = `${outBasePath}.zip`;
+    await zipDirectory(outBasePath, zipPath);
+    finalRomPath = zipPath;
+    finalFileName = path.basename(zipPath);
+  } else if (!fs.existsSync(finalRomPath)) {
+    const candidates = fs
+      .readdirSync(jobDir)
+      .filter((f) => f.startsWith(`${baseNoExt}${cleanTag}_RAND_${safeSeed}`) && !f.endsWith('.log'));
+    if (candidates.length > 0) {
+      finalRomPath = path.join(jobDir, candidates[0]);
+      finalFileName = candidates[0];
+    }
+  }
+
+  const logCandidates = fs.readdirSync(jobDir).filter((f) => f.endsWith('.log'));
+  const logPath = logCandidates.length > 0 ? path.join(jobDir, logCandidates[0]) : undefined;
+  const logText = logPath ? fs.readFileSync(logPath, 'utf8') : '';
+  const parsed = parseUprLog(logText);
+
+  const guideData = parseGuideFromLog(logText, {
+    gameName: `${baseNoExt}${playerTag ? ` (${playerTag})` : ''}`,
+    seed: settings.seed,
+    settings,
+    levelCaps: parsed.levelCaps,
+    starters: parsed.starters,
+    appliedTweaks: parsed.appliedTweaks,
+  });
+  const guideHtml = generateAntiSpoilerGuideHtml(guideData);
+  const guideFileName = `Guia_${baseNoExt}${cleanTag}_RAND_${safeSeed}.html`;
+  const guidePath = path.join(jobDir, guideFileName);
+  fs.writeFileSync(guidePath, guideHtml, 'utf8');
+
+  const sizeBytes = fs.existsSync(finalRomPath) ? fs.statSync(finalRomPath).size : 0;
+  jobs.set(jobId, {
+    id: jobId,
+    romPath: finalRomPath,
+    romFileName: finalFileName,
+    logPath,
+    logFileName: `${baseNoExt}${cleanTag}_RAND_${safeSeed}_SPOILER.txt`,
+    guidePath,
+    guideFileName,
+    keepLonger,
+    createdAt: Date.now(),
+  });
+
+  return {
+    jobId,
+    suggestedFileName: finalFileName,
+    sizeBytes,
+    elapsedMs: Date.now() - t0,
+    downloadUrl: `/api/download/${jobId}/rom`,
+    logUrl: logPath ? `/api/download/${jobId}/log` : null,
+    guideUrl: `/api/download/${jobId}/guide`,
+    evolutionChangesCount: guideData.evolutionChanges.length,
+    seed: settings.seed,
+    starters: parsed.starters,
+    levelCaps: parsed.levelCaps,
+    appliedTweaks: parsed.appliedTweaks,
+    overviewLines: parsed.overviewLines,
+    spoilerPreview: logText.slice(0, 60000),
+    consoleOut: (stdout + '\n' + stderr).trim().slice(0, 1000),
+  };
+}
+
+// 1-Click Cloudflare Quick Tunnel helper
+async function ensureCloudflaredBinary(): Promise<string> {
+  if (fs.existsSync(CLOUDFLARED_BIN) && fs.statSync(CLOUDFLARED_BIN).size > 5_000_000) {
+    return CLOUDFLARED_BIN;
+  }
+  const url = 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe';
+  await execFileAsync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-Command',
+      `$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri '${url}' -OutFile '${CLOUDFLARED_BIN}' -UseBasicParsing`,
+    ],
+    { timeout: 90_000, maxBuffer: 5 * 1024 * 1024 }
+  );
+  if (!fs.existsSync(CLOUDFLARED_BIN)) {
+    throw new Error('No se pudo descargar cloudflared.exe automáticamente.');
+  }
+  return CLOUDFLARED_BIN;
+}
+
+function stopOnlineTunnel(): void {
+  if (tunnelProc) {
+    try {
+      tunnelProc.kill();
+    } catch {
+      // ignore
+    }
+    tunnelProc = null;
+  }
+  publicTunnelUrl = null;
+}
+
+async function startOnlineTunnel(): Promise<string> {
+  if (publicTunnelUrl && tunnelProc && !tunnelProc.killed) {
+    return publicTunnelUrl;
+  }
+  stopOnlineTunnel();
+  tunnelLastError = null;
+  const bin = await ensureCloudflaredBinary();
+
+  return await new Promise<string>((resolve, reject) => {
+    const proc = spawn(bin, ['tunnel', '--url', `http://127.0.0.1:${PORT}`, '--no-autoupdate'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    tunnelProc = proc;
+
+    let settled = false;
+    const timeout = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        tunnelLastError = 'Tiempo agotado esperando la URL pública de Cloudflare Tunnel.';
+        stopOnlineTunnel();
+        reject(new Error(tunnelLastError));
+      }
+    }, 25_000);
+
+    const handleChunk = (chunk: Buffer) => {
+      const text = chunk.toString('utf8');
+      const match = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+      if (match && !settled) {
+        settled = true;
+        clearTimeout(timeout);
+        publicTunnelUrl = match[0];
+        for (const r of coopRooms.values()) broadcastCoopRoom(r);
+        resolve(publicTunnelUrl);
+      }
+    };
+
+    proc.stdout?.on('data', handleChunk);
+    proc.stderr?.on('data', handleChunk);
+    proc.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        tunnelLastError = err.message;
+        stopOnlineTunnel();
+        reject(err);
+      }
+    });
+    proc.on('exit', () => {
+      if (tunnelProc === proc) {
+        tunnelProc = null;
+        publicTunnelUrl = null;
+      }
+    });
+  });
+}
+
+process.on('SIGINT', () => {
+  stopOnlineTunnel();
+  process.exit(0);
+});
+process.on('SIGTERM', () => {
+  stopOnlineTunnel();
+  process.exit(0);
+});
+process.on('exit', () => stopOnlineTunnel());
+
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -229,21 +606,43 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // 1. Engine Status
+    // 1. Engine & Tunnel Status
     if (pathname === '/api/status' && req.method === 'GET') {
       return sendJson(res, 200, {
         online: true,
         engine: 'Universal Pokémon Randomizer FVX v1.6.4 (Gen 1–7)',
         javaAvailable: fs.existsSync(JAVA_BIN) && fs.existsSync(UPR_JAR),
         xdeltaAvailable: fs.existsSync(XDELTA_BIN),
+        cloudflaredAvailable: fs.existsSync(CLOUDFLARED_BIN),
+        tunnelRunning: Boolean(publicTunnelUrl && tunnelProc && !tunnelProc.killed),
+        publicUrl: publicTunnelUrl,
+        tunnelLastError,
+        activeRoomsCount: coopRooms.size,
         lanUrls: getLanUrls(),
         port: PORT,
       });
     }
 
-    // 2. Universal Randomize (Gen 1-7 streaming upload -> UPR-FVX CLI)
+    // 1.5 1-Click Online Tunnel Control (cloudflared)
+    if (pathname === '/api/tunnel/start' && req.method === 'POST') {
+      try {
+        const url = await startOnlineTunnel();
+        return sendJson(res, 200, { ok: true, publicUrl: url, tunnelRunning: true });
+      } catch (err) {
+        return sendJson(res, 500, {
+          error: err instanceof Error ? err.message : 'No se pudo iniciar el túnel online.',
+        });
+      }
+    }
+
+    if (pathname === '/api/tunnel/stop' && req.method === 'POST') {
+      stopOnlineTunnel();
+      for (const r of coopRooms.values()) broadcastCoopRoom(r);
+      return sendJson(res, 200, { ok: true, publicUrl: null, tunnelRunning: false });
+    }
+
+    // 2. Universal Randomize (Solo streaming upload -> UPR-FVX CLI)
     if (pathname === '/api/randomize' && req.method === 'POST') {
-      const t0 = Date.now();
       const origName = sanitizeFileName(decodeURIComponent(String(req.headers['x-filename'] || 'game.nds')));
       const settingsB64 = String(req.headers['x-settings-b64'] || '');
       const targetGen = Number(req.headers['x-target-gen'] || '7') || 7;
@@ -252,143 +651,23 @@ const server = http.createServer(async (req, res) => {
       }
 
       const settings = JSON.parse(Buffer.from(settingsB64, 'base64').toString('utf8')) as UniversalSettings;
-      const jobId = crypto.randomBytes(6).toString('hex');
-      const jobDir = path.join(TMP_ROOT, jobId);
-      fs.mkdirSync(jobDir, { recursive: true });
+      const tmpInDir = path.join(TMP_ROOT, `in_${crypto.randomBytes(5).toString('hex')}`);
+      fs.mkdirSync(tmpInDir, { recursive: true });
+      const inPath = path.join(tmpInDir, origName);
 
-      const inPath = path.join(jobDir, origName);
-      const uploadedBytes = await streamReqToFile(req, inPath);
-      if (uploadedBytes < 1024) {
-        return sendJson(res, 400, { error: 'El archivo ROM subido está vacío o incompleto.' });
-      }
-
-      const is3ds = /\.(3ds|cia|cxi)$/i.test(origName);
-      const saveAsLayeredFs = is3ds && settings.output3dsLayeredFs;
-      const ext = path.extname(origName) || '.nds';
-      const baseNoExt = origName.slice(0, origName.length - ext.length);
-      const safeSeed = (settings.seed || 'SEED').replace(/[^a-zA-Z0-9_-]/g, '');
-
-      const outBasePath = saveAsLayeredFs
-        ? path.join(jobDir, `${baseNoExt}_RAND_${safeSeed}_LayeredFS`)
-        : path.join(jobDir, `${baseNoExt}_RAND_${safeSeed}${ext}`);
-
-      const uprSettingsStr = encodeToUprFvxSettingsString(settings, baseNoExt, targetGen);
-      const numericSeed = String(hashSeed(settings.seed || String(Date.now())));
-
-      const args = [
-        is3ds ? '-Xmx4096M' : '-Xmx2048M',
-        '-jar',
-        UPR_JAR,
-        'cli',
-        '-i',
-        inPath,
-        '-o',
-        outBasePath,
-        '-S',
-        uprSettingsStr,
-        '-z',
-        numericSeed,
-        '-l',
-      ];
-      if (saveAsLayeredFs) {
-        args.push('-d');
-      }
-
-      let stdout = '';
-      let stderr = '';
       try {
-        const resExec = await execFileAsync(JAVA_BIN, args, {
-          cwd: UPR_DIR,
-          maxBuffer: 20 * 1024 * 1024,
-        });
-        stdout = resExec.stdout;
-        stderr = resExec.stderr;
-      } catch (execErr: unknown) {
-        const e = execErr as { stdout?: string; stderr?: string; message?: string };
-        const rawErr = `${e.stderr || ''}\n${e.stdout || ''}`.trim();
-        let friendly = 'UPR-FVX no pudo randomizar esta ROM.';
-        if (rawErr.includes('formeNumber')) {
-          friendly =
-            'Esta ROM hack modificó índices de formas internas que UPR-FVX no reconoce (ej. Sacred Gold hack español). Prueba con la ROM base limpia (HeartGold/SoulSilver/Platino/Rubí Omega) o usa el modo Offline para Platino/Renegade Platinum.';
-        } else if (rawErr.includes('Could not load') || rawErr.includes('NOT_SUPPORTED')) {
-          friendly =
-            'Formato o ROM no reconocida por UPR-FVX. Verifica que sea un juego de Gen 1–7 (.gb, .gbc, .gba, .nds, .3ds, .cia, .cxi) desencriptado.';
-        } else if (rawErr.includes('encrypted') || rawErr.includes('Encrypted')) {
-          friendly = 'Esta ROM de 3DS está encriptada. Necesitas una ROM desencriptada (para Citra/Azahar).';
+        const uploadedBytes = await streamReqToFile(req, inPath);
+        if (uploadedBytes < 1024) {
+          return sendJson(res, 400, { error: 'El archivo ROM subido está vacío o incompleto.' });
         }
-        return sendJson(res, 422, { error: friendly, detail: rawErr.slice(0, 1200) });
+        const result = await runUprRandomizeForSeed({ inPath, origName, settings, targetGen });
+        return sendJson(res, 200, result);
+      } catch (err: unknown) {
+        const e = err as Error & { detail?: string; status?: number };
+        return sendJson(res, e.status || 500, { error: e.message, detail: e.detail });
+      } finally {
+        try { fs.rmSync(tmpInDir, { recursive: true, force: true }); } catch { /* ignore */ }
       }
-
-      // Locate actual output file (UPR-FVX may adjust extension, e.g. .cxi)
-      let finalRomPath = outBasePath;
-      let finalFileName = path.basename(outBasePath);
-
-      if (saveAsLayeredFs && fs.existsSync(outBasePath) && fs.statSync(outBasePath).isDirectory()) {
-        const zipPath = `${outBasePath}.zip`;
-        await zipDirectory(outBasePath, zipPath);
-        finalRomPath = zipPath;
-        finalFileName = path.basename(zipPath);
-      } else if (!fs.existsSync(finalRomPath)) {
-        const candidates = fs
-          .readdirSync(jobDir)
-          .filter((f) => f.startsWith(`${baseNoExt}_RAND_${safeSeed}`) && !f.endsWith('.log'));
-        if (candidates.length > 0) {
-          finalRomPath = path.join(jobDir, candidates[0]);
-          finalFileName = candidates[0];
-        }
-      }
-
-      // Locate log file & build Anti-Spoiler HTML Guide
-      const logCandidates = fs.readdirSync(jobDir).filter((f) => f.endsWith('.log'));
-      const logPath = logCandidates.length > 0 ? path.join(jobDir, logCandidates[0]) : undefined;
-      const logText = logPath ? fs.readFileSync(logPath, 'utf8') : '';
-      const parsed = parseUprLog(logText);
-
-      const guideData = parseGuideFromLog(logText, {
-        gameName: baseNoExt,
-        seed: settings.seed,
-        settings,
-        levelCaps: parsed.levelCaps,
-        starters: parsed.starters,
-        appliedTweaks: parsed.appliedTweaks,
-      });
-      const guideHtml = generateAntiSpoilerGuideHtml(guideData);
-      const guideFileName = `Guia_${baseNoExt}_RAND_${safeSeed}.html`;
-      const guidePath = path.join(jobDir, guideFileName);
-      fs.writeFileSync(guidePath, guideHtml, 'utf8');
-
-      // Clean up original input file to save disk space
-      try { fs.unlinkSync(inPath); } catch { /* ignore */ }
-
-      const sizeBytes = fs.existsSync(finalRomPath) ? fs.statSync(finalRomPath).size : 0;
-      jobs.set(jobId, {
-        id: jobId,
-        romPath: finalRomPath,
-        romFileName: finalFileName,
-        logPath,
-        logFileName: `${baseNoExt}_RAND_${safeSeed}_SPOILER.txt`,
-        guidePath,
-        guideFileName,
-        createdAt: Date.now(),
-      });
-
-      return sendJson(res, 200, {
-        jobId,
-        suggestedFileName: finalFileName,
-        sizeBytes,
-        elapsedMs: Date.now() - t0,
-        downloadUrl: `/api/download/${jobId}/rom`,
-        logUrl: logPath ? `/api/download/${jobId}/log` : null,
-        guideUrl: `/api/download/${jobId}/guide`,
-        evolutionChangesCount: guideData.evolutionChanges.length,
-        seed: settings.seed,
-        starters: parsed.starters,
-        levelCaps: parsed.levelCaps,
-        appliedTweaks: parsed.appliedTweaks,
-        overviewLines: parsed.overviewLines,
-        spoilerPreview: logText.slice(0, 60000),
-        consoleOut: (stdout + '\n' + stderr).trim().slice(0, 1000),
-      });
     }
 
     // 3. Universal Patcher Step 1: upload base ROM
@@ -465,7 +744,7 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // 5. Downloads (ROM, Spoiler Log, Patched ROM)
+    // 5. Downloads (ROM, Spoiler Log, Anti-Spoiler Guide, Patched ROM)
     if (pathname.startsWith('/api/download/') && req.method === 'GET') {
       const parts = pathname.split('/');
       const jobId = parts[3];
@@ -514,34 +793,49 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // 5.5 Real-Time SoulLink / Dualocke / TriSoulLink / 2v2 Co-op Rooms (SSE)
+    // 5.5 Real-Time Central Room API (Solo / Dualocke / SoulLink / SoulDual 2v2 with Scoped Channels + Per-Player Packs)
+    if (pathname === '/api/coop/rooms' && req.method === 'GET') {
+      const list = Array.from(coopRooms.values())
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .map((r) => ({
+          code: r.code,
+          name: r.run.name,
+          mode: r.run.mode,
+          gameName: r.gameName,
+          players: r.run.players.map((p) => ({ id: p.id, name: p.name, teamId: p.teamId, teamName: p.teamName })),
+          packsReadyCount: Object.keys(r.packs).length,
+          onlineCount: r.clients.size,
+          updatedAt: r.updatedAt,
+        }));
+      return sendJson(res, 200, { rooms: list });
+    }
+
     if (pathname === '/api/coop/rooms' && req.method === 'POST') {
-      const body = await readJsonBody<{ run: SoulLinkRun; settingsCode?: string }>(req);
+      const body = await readJsonBody<{ run: SoulLinkRun; settingsCode?: string; gameName?: string }>(req);
       if (!body?.run) return sendJson(res, 400, { error: 'Falta el objeto run para crear la sala.' });
       const code = `SL-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
       const room: CoopRoom = {
         code,
         run: body.run,
         settingsCode: body.settingsCode || '',
-        combatAlert: null,
+        gameName: body.gameName || '',
+        packs: {},
+        packGenStatus: null,
+        combatAlertsByScope: {},
+        catchCheckinsByScope: {},
         clients: new Set(),
         updatedAt: Date.now(),
       };
       coopRooms.set(code, room);
-      return sendJson(res, 200, { code, run: room.run, settingsCode: room.settingsCode, combatAlert: null });
+      saveRoomToDisk(room);
+      return sendJson(res, 200, serializeRoomPayload(room));
     }
 
     if (pathname.startsWith('/api/coop/') && req.method === 'GET' && !pathname.endsWith('/stream')) {
       const code = pathname.split('/')[3]?.toUpperCase();
       const room = coopRooms.get(code || '');
       if (!room) return sendJson(res, 404, { error: `Sala ${code} no encontrada.` });
-      return sendJson(res, 200, {
-        code: room.code,
-        run: room.run,
-        settingsCode: room.settingsCode,
-        combatAlert: room.combatAlert,
-        onlineCount: room.clients.size,
-      });
+      return sendJson(res, 200, serializeRoomPayload(room));
     }
 
     if (pathname.startsWith('/api/coop/') && req.method === 'GET' && pathname.endsWith('/stream')) {
@@ -572,31 +866,158 @@ const server = http.createServer(async (req, res) => {
       const room = coopRooms.get(code || '');
       if (!room) return sendJson(res, 404, { error: `Sala ${code} no encontrada.` });
 
+      // Generate Per-Player ROM + Anti-Spoiler Guide + Spoiler .txt Packs directly inside the Room!
+      if (action === 'generate-packs') {
+        const origName = sanitizeFileName(decodeURIComponent(String(req.headers['x-filename'] || 'game.nds')));
+        const settingsB64 = String(req.headers['x-settings-b64'] || '');
+        const targetGen = Number(req.headers['x-target-gen'] || '7') || 7;
+        const gameNameHeader = decodeURIComponent(String(req.headers['x-gamename'] || origName));
+        if (!settingsB64) {
+          return sendJson(res, 400, { error: 'Falta cabecera X-Settings-B64.' });
+        }
+        const baseSettings = JSON.parse(Buffer.from(settingsB64, 'base64').toString('utf8')) as UniversalSettings;
+
+        const tmpInDir = path.join(TMP_ROOT, `room_in_${code}_${crypto.randomBytes(4).toString('hex')}`);
+        fs.mkdirSync(tmpInDir, { recursive: true });
+        const inPath = path.join(tmpInDir, origName);
+
+        try {
+          const uploadedBytes = await streamReqToFile(req, inPath);
+          if (uploadedBytes < 1024) {
+            return sendJson(res, 400, { error: 'El archivo ROM subido está vacío o incompleto.' });
+          }
+
+          room.settingsCode = encodeUniversalCode(baseSettings);
+          room.gameName = gameNameHeader;
+          const players = room.run.players;
+          const totalSteps = room.run.distinctSeeds ? players.length : 1;
+          room.packs = {};
+
+          if (!room.run.distinctSeeds) {
+            room.packGenStatus = {
+              active: true,
+              current: 1,
+              total: 1,
+              message: `Generando pack compartido (${baseSettings.seed}) para ${players.length} jugadores...`,
+            };
+            broadcastCoopRoom(room);
+
+            const resOne = await runUprRandomizeForSeed({
+              inPath,
+              origName,
+              settings: baseSettings,
+              targetGen,
+              playerTag: code,
+              keepLonger: true,
+            });
+            for (const p of players) {
+              room.packs[p.id] = {
+                playerId: p.id,
+                playerName: p.name,
+                teamId: p.teamId,
+                teamName: p.teamName,
+                seed: baseSettings.seed,
+                romFileName: resOne.suggestedFileName,
+                sizeBytes: resOne.sizeBytes,
+                romUrl: resOne.downloadUrl,
+                guideUrl: resOne.guideUrl,
+                logUrl: resOne.logUrl,
+                starters: resOne.starters,
+                levelCapsCount: resOne.levelCaps.length,
+                generatedAt: Date.now(),
+              };
+            }
+          } else {
+            for (let i = 0; i < players.length; i++) {
+              const p = players[i];
+              const pSeed = p.playerSeed || `${baseSettings.seed}-P${i + 1}`;
+              room.packGenStatus = {
+                active: true,
+                current: i + 1,
+                total: totalSteps,
+                message: `Generando ROM + Guía + Log para ${p.name} (${i + 1}/${totalSteps}) · Seed: ${pSeed}`,
+              };
+              broadcastCoopRoom(room);
+
+              const pSettings: UniversalSettings = { ...baseSettings, seed: pSeed };
+              const resOne = await runUprRandomizeForSeed({
+                inPath,
+                origName,
+                settings: pSettings,
+                targetGen,
+                playerTag: p.name,
+                keepLonger: true,
+              });
+              room.packs[p.id] = {
+                playerId: p.id,
+                playerName: p.name,
+                teamId: p.teamId,
+                teamName: p.teamName,
+                seed: pSeed,
+                romFileName: resOne.suggestedFileName,
+                sizeBytes: resOne.sizeBytes,
+                romUrl: resOne.downloadUrl,
+                guideUrl: resOne.guideUrl,
+                logUrl: resOne.logUrl,
+                starters: resOne.starters,
+                levelCapsCount: resOne.levelCaps.length,
+                generatedAt: Date.now(),
+              };
+            }
+          }
+
+          room.packGenStatus = null;
+          room.updatedAt = Date.now();
+          saveRoomToDisk(room);
+          broadcastCoopRoom(room);
+          return sendJson(res, 200, serializeRoomPayload(room));
+        } catch (err: unknown) {
+          room.packGenStatus = null;
+          broadcastCoopRoom(room);
+          const e = err as Error & { detail?: string; status?: number };
+          return sendJson(res, e.status || 500, { error: e.message, detail: e.detail });
+        } finally {
+          try { fs.rmSync(tmpInDir, { recursive: true, force: true }); } catch { /* ignore */ }
+        }
+      }
+
       if (action === 'state') {
-        const body = await readJsonBody<{ run: SoulLinkRun }>(req);
+        const body = await readJsonBody<{ run: SoulLinkRun; settingsCode?: string }>(req);
         if (body?.run) {
           room.run = body.run;
+          if (body.settingsCode) room.settingsCode = body.settingsCode;
           room.updatedAt = Date.now();
+          saveRoomToDisk(room);
           broadcastCoopRoom(room);
         }
         return sendJson(res, 200, { ok: true, code, updatedAt: room.updatedAt });
       }
 
+      // Scoped Combat Alert (Team A vs Team B isolated in 2v2 SoulDual; Global for Duals; Coop for SoulLink)
       if (action === 'combat-alert') {
         const body = await readJsonBody<{
-          triggeredBy: string;
-          routeOrBoss: string;
-          kind: 'route_trainer' | 'gym_boss' | 'duel';
+          triggeredBy?: string;
+          routeOrBoss?: string;
+          kind?: 'route_trainer' | 'gym_boss' | 'duel';
+          targetTeamId?: string;
           clear?: boolean;
         }>(req);
+        const scope =
+          body.targetTeamId ||
+          (body.kind === 'duel' ? 'global' : room.run.mode === 'soullink' ? 'coop' : 'global');
         if (body.clear) {
-          room.combatAlert = null;
+          if (body.targetTeamId) {
+            room.combatAlertsByScope[scope] = null;
+          } else {
+            room.combatAlertsByScope = {};
+          }
         } else {
-          room.combatAlert = {
+          room.combatAlertsByScope[scope] = {
             id: crypto.randomBytes(4).toString('hex'),
             triggeredBy: body.triggeredBy || 'Compañero',
             routeOrBoss: body.routeOrBoss || 'Entrenador en ruta',
             kind: body.kind || 'route_trainer',
+            targetTeamId: scope,
             createdAt: Date.now(),
             readyPlayers: [body.triggeredBy || 'Compañero'],
             active: true,
@@ -604,19 +1025,130 @@ const server = http.createServer(async (req, res) => {
         }
         room.updatedAt = Date.now();
         broadcastCoopRoom(room);
-        return sendJson(res, 200, { ok: true, combatAlert: room.combatAlert });
+        return sendJson(res, 200, {
+          ok: true,
+          combatAlert: getPrimaryCombatAlert(room),
+          combatAlertsByScope: room.combatAlertsByScope,
+        });
       }
 
       if (action === 'ready') {
-        const body = await readJsonBody<{ playerName: string }>(req);
-        if (room.combatAlert && body?.playerName) {
-          if (!room.combatAlert.readyPlayers.includes(body.playerName)) {
-            room.combatAlert.readyPlayers.push(body.playerName);
+        const body = await readJsonBody<{ playerName: string; targetTeamId?: string }>(req);
+        const targetScope = body.targetTeamId;
+        const alert = targetScope ? room.combatAlertsByScope[targetScope] : getPrimaryCombatAlert(room);
+        if (alert && body?.playerName) {
+          if (!alert.readyPlayers.includes(body.playerName)) {
+            alert.readyPlayers.push(body.playerName);
           }
           room.updatedAt = Date.now();
           broadcastCoopRoom(room);
         }
-        return sendJson(res, 200, { ok: true, combatAlert: room.combatAlert });
+        return sendJson(res, 200, {
+          ok: true,
+          combatAlert: getPrimaryCombatAlert(room),
+          combatAlertsByScope: room.combatAlertsByScope,
+        });
+      }
+
+      // Scoped Route First-Catch Check-in (Simultaneous Reveal + Dupes Check + 1-click Save)
+      if (action === 'catch-checkin') {
+        const body = await readJsonBody<{
+          op: 'start' | 'submit' | 'commit' | 'clear';
+          targetTeamId?: string;
+          encounterId?: string;
+          routeName?: string;
+          startedBy?: string;
+          playerId?: string;
+          playerName?: string;
+          species?: string;
+          nickname?: string;
+          status?: 'pending' | 'caught' | 'missed' | 'dupes';
+          finalStatus?: 'team' | 'box' | 'missed' | 'dupes';
+        }>(req);
+
+        const scope = body.targetTeamId || (room.run.mode === 'soullink' ? 'coop' : 'global');
+
+        if (body.op === 'clear') {
+          room.catchCheckinsByScope[scope] = null;
+        } else if (body.op === 'start' && body.encounterId) {
+          const scopePlayers =
+            scope === 'teamA' || scope === 'teamB'
+              ? room.run.players.filter((p) => p.teamId === scope)
+              : room.run.players;
+          const entries: RouteCatchCheckin['entries'] = {};
+          for (const p of scopePlayers) {
+            entries[p.id] = {
+              playerId: p.id,
+              playerName: p.name,
+              species: '',
+              nickname: '',
+              status: 'pending',
+            };
+          }
+          room.catchCheckinsByScope[scope] = {
+            id: crypto.randomBytes(4).toString('hex'),
+            encounterId: body.encounterId,
+            routeName: body.routeName || 'Ruta',
+            targetTeamId: scope,
+            startedBy: body.startedBy || 'Jugador',
+            entries,
+            createdAt: Date.now(),
+            active: true,
+          };
+        } else if (body.op === 'submit' && body.playerId) {
+          const activeCheck = room.catchCheckinsByScope[scope];
+          if (activeCheck) {
+            activeCheck.entries[body.playerId] = {
+              playerId: body.playerId,
+              playerName: body.playerName || activeCheck.entries[body.playerId]?.playerName || body.playerId,
+              species: (body.species || '').trim(),
+              nickname: (body.nickname || '').trim(),
+              status: body.status || 'caught',
+            };
+          }
+        } else if (body.op === 'commit') {
+          const activeCheck = room.catchCheckinsByScope[scope];
+          if (activeCheck) {
+            const finalSt = body.finalStatus || 'team';
+            room.run = {
+              ...room.run,
+              encounters: room.run.encounters.map((enc) => {
+                if (enc.id !== activeCheck.encounterId) return enc;
+                const nextSlots = enc.slots.map((sl) => {
+                  const ent = activeCheck.entries[sl.playerId];
+                  if (!ent) return sl;
+                  return {
+                    ...sl,
+                    species: ent.species || sl.species,
+                    nickname: ent.nickname || sl.nickname,
+                  };
+                });
+                const nextTeamStatuses = { ...(enc.teamStatuses || {}) };
+                if (scope === 'teamA' || scope === 'teamB') {
+                  nextTeamStatuses[scope] = finalSt;
+                } else {
+                  for (const p of room.run.players) nextTeamStatuses[p.teamId] = finalSt;
+                }
+                return {
+                  ...enc,
+                  status: scope === 'teamA' || scope === 'teamB' ? enc.status : finalSt,
+                  teamStatuses: nextTeamStatuses,
+                  slots: nextSlots,
+                };
+              }),
+            };
+            room.catchCheckinsByScope[scope] = null;
+            saveRoomToDisk(room);
+          }
+        }
+
+        room.updatedAt = Date.now();
+        broadcastCoopRoom(room);
+        return sendJson(res, 200, {
+          ok: true,
+          catchCheckinsByScope: room.catchCheckinsByScope,
+          run: room.run,
+        });
       }
     }
 
@@ -641,10 +1173,12 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-// Cleanup old temp jobs every 30 min
+// Cleanup old solo temp jobs every 30 min (keep multiplayer room packs for 24h)
 setInterval(() => {
-  const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+  const soloCutoff = Date.now() - 2 * 60 * 60 * 1000;
+  const packCutoff = Date.now() - 24 * 60 * 60 * 1000;
   for (const [id, job] of jobs.entries()) {
+    const cutoff = job.keepLonger ? packCutoff : soloCutoff;
     if (job.createdAt < cutoff) {
       jobs.delete(id);
       const dir = job.romPath ? path.dirname(job.romPath) : job.patchedPath ? path.dirname(job.patchedPath) : null;
@@ -658,15 +1192,16 @@ setInterval(() => {
 server.listen(PORT, '0.0.0.0', () => {
   console.log('');
   console.log('====================================================================');
-  console.log('   POKERANDOMIZER STUDIO v2 — SERVIDOR UNIVERSAL (GEN 1 A GEN 7)');
+  console.log('   POKERANDOMIZER STUDIO v2.4 — SERVIDOR CENTRAL MULTIJUGADOR');
   console.log('====================================================================');
-  console.log(`   PC (Local) : http://localhost:${PORT}`);
+  console.log(`   PC (Local)  : http://localhost:${PORT}`);
   for (const u of getLanUrls()) {
     console.log(`   Celular WiFi: ${u}`);
   }
-  console.log(`   Motor UPR  : ${fs.existsSync(UPR_JAR) ? 'UPR-FVX v1.6.4 LISTO' : 'NO ENCONTRADO'}`);
-  console.log(`   Parcheador : ${fs.existsSync(XDELTA_BIN) ? 'xdelta3 + BPS + IPS LISTO' : 'BPS + IPS'}`);
+  console.log(`   Motor UPR   : ${fs.existsSync(UPR_JAR) ? 'UPR-FVX v1.6.4 LISTO' : 'NO ENCONTRADO'}`);
+  console.log(`   Parcheador  : ${fs.existsSync(XDELTA_BIN) ? 'xdelta3 + BPS + IPS LISTO' : 'BPS + IPS'}`);
+  console.log(`   Salas Activas: ${coopRooms.size}`);
   console.log('====================================================================');
-  console.log('   Mantén esta ventana abierta mientras uses el Randomizer.');
+  console.log('   Mantén esta ventana abierta mientras uses el Servidor.');
   console.log('');
 });

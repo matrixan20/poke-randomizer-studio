@@ -9,6 +9,7 @@ import { MOVE_COUNT, POKEMON_COUNT } from './platinum/data';
 import { inspectPlatinumRom, randomizePlatinumOffline } from './platinum/randomizer';
 import { PT_FRIENDSHIP_EVO_PREFIX, PT_TM_DATA_PREFIX } from './platinum/romConfig';
 import { calculateCatchProbability } from './universal/catchCalculator';
+import { calculateCritSurvival, estimatePokemonStat } from './universal/damageCalculator';
 import { generateAntiSpoilerGuideHtml, parseGuideFromLog } from './universal/guideGenerator';
 import { computeAdjustedCap } from './universal/levelCaps';
 import { LOCKE_GAME_PRESETS } from './universal/lockeRoutes';
@@ -24,9 +25,11 @@ import {
   applyChainDeath,
   createSoulLinkRun,
   derivePlayerSeed,
+  detectDupesInRun,
   getSlotStatus,
   migrateLegacyRun,
   parseShowdownBattleLog,
+  shuffleSoulDualTeams,
 } from './universal/soullink';
 import { analyzeTeamCoverage, computeDefenseMultiplier } from './universal/typeAnalyzer';
 import { getSpeciesTypeInfo } from './universal/typeData';
@@ -640,6 +643,109 @@ function testPokeInfoAndSoulDual2v2() {
   console.log('✓ PokeInfo Catch Rate Calculator & SoulDual 2v2 team-scoped Chain Death + Per-Player Seeds passed');
 }
 
+function testV24DamageCalcAndScopedRooms() {
+  // 1. Crit Survival Damage Calculator (Gen 4 x2.0 vs Gen 6+ x1.5 + Crit ignores +Def & Reflect!)
+  const estHp = estimatePokemonStat(108, 50, true, 31, 0, 1.0);
+  assert.equal(estHp, 183, 'Garchomp Lv50 31 IV HP should be 183');
+
+  // Case A: Safe even from crit
+  const safeRes = calculateCritSurvival({
+    attackerLevel: 30,
+    attackerTypes: ['Water'],
+    attackerOffStat: 65,
+    attackerStage: 0,
+    attackerBurned: false,
+    moveType: 'Water',
+    moveCategory: 'special',
+    movePower: 60,
+    extraAttackMult: 1,
+    defenderTypes: ['Water', 'Steel'],
+    defenderMaxHp: 130,
+    defenderCurrentHpPct: 100,
+    defenderDefStat: 90,
+    defenderStage: 0,
+    hasScreen: false,
+    hasEviolite: false,
+    critGen: 'gen35',
+  });
+  assert.equal(safeRes.verdict, 'safe');
+  assert.equal(safeRes.effectiveness, 0.5);
+
+  // Case B: Crit ignores Reflect & +2 Defense -> Safe normally, dies to Crit!
+  const critRisk = calculateCritSurvival({
+    attackerLevel: 50,
+    attackerTypes: ['Ground', 'Dragon'],
+    attackerOffStat: 165,
+    attackerStage: 0,
+    attackerBurned: false,
+    moveType: 'Ground',
+    moveCategory: 'physical',
+    movePower: 100,
+    extraAttackMult: 1,
+    defenderTypes: ['Steel', 'Water'],
+    defenderMaxHp: 170,
+    defenderCurrentHpPct: 100,
+    defenderDefStat: 110,
+    defenderStage: 2, // +2 Def (ignored by crit!)
+    hasScreen: true,  // Reflect (ignored by crit!)
+    hasEviolite: false,
+    critGen: 'gen35', // 2.0x crit
+  });
+  assert.equal(critRisk.survivesNormalMax, true, 'With +2 Def + Reflect, Empoleon should survive normal EQ');
+  assert.equal(critRisk.survivesCritMax, false, 'Gen 4 Crit ignores +2 Def and Reflect and kills!');
+  assert.equal(critRisk.verdict, 'crit_risk');
+
+  // Case C: Immunity
+  const immuneRes = calculateCritSurvival({
+    attackerLevel: 60,
+    attackerTypes: ['Ground'],
+    attackerOffStat: 180,
+    attackerStage: 6,
+    attackerBurned: false,
+    moveType: 'Ground',
+    moveCategory: 'physical',
+    movePower: 100,
+    extraAttackMult: 1.5,
+    defenderTypes: ['Flying'],
+    defenderMaxHp: 150,
+    defenderCurrentHpPct: 50,
+    defenderDefStat: 80,
+    defenderStage: -6,
+    hasScreen: false,
+    hasEviolite: false,
+    critGen: 'gen35',
+  });
+  assert.equal(immuneRes.effectiveness, 0);
+  assert.equal(immuneRes.normalMax, 0);
+  assert.equal(immuneRes.critMax, 0);
+  assert.equal(immuneRes.verdict, 'safe');
+
+  // 2. Team Reroll Shuffle for SoulDual 2v2
+  const names = ['Matias', 'Pancho', 'Cami', 'Nico'];
+  const reroll = shuffleSoulDualTeams(names, 'CUP26', true, ['Alfa', 'Beta']);
+  assert.equal(reroll.players.length, 4);
+  assert.deepEqual([...reroll.shuffledNames].sort(), [...names].sort());
+  assert.equal(reroll.players.filter((p) => p.teamId === 'teamA').length, 2);
+  assert.equal(reroll.players.filter((p) => p.teamId === 'teamB').length, 2);
+
+  // 3. Team-Scoped Dupes Clause Detection
+  const run2v2 = createSoulLinkRun({
+    presetId: 'platinum',
+    mode: 'souldual_teams',
+    distinctSeeds: true,
+    seed: 'CUP26',
+    playerNames: names,
+  });
+  run2v2.encounters[0].slots[0].species = 'Garchomp'; // Team A has Garchomp
+  run2v2.encounters[0].slots[2].species = 'Milotic';  // Team B has Milotic
+
+  assert.equal(detectDupesInRun(run2v2, 'garchomp', 'teamA').isDupe, true);
+  assert.equal(detectDupesInRun(run2v2, 'garchomp', 'teamB').isDupe, false, 'Team A species must NOT trigger Dupe for Team B!');
+  assert.equal(detectDupesInRun(run2v2, 'milotic', 'teamB').isDupe, true);
+
+  console.log('✓ v2.4 Crit Survival Damage Calc, SoulDual 2v2 Team Reroll & Team-Scoped Dupes Clause passed');
+}
+
 testBlzAndNarc();
 testUniversalSettingsAndEncoder();
 testShowdownExporter();
@@ -649,4 +755,5 @@ testAntiSpoilerGuideGenerator();
 testGen3To7SaveParsers();
 testTypeAnalyzerAndSoulLink();
 testPokeInfoAndSoulDual2v2();
-console.log('ALL V2.3 TESTS PASSED!');
+testV24DamageCalcAndScopedRooms();
+console.log('ALL V2.4 TESTS PASSED!');
