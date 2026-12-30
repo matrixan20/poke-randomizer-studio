@@ -30,6 +30,7 @@ import {
   migrateLegacyRun,
   parseShowdownBattleLog,
   shuffleSoulDualTeams,
+  syncLivePartyIntoRun,
 } from './universal/soullink';
 import { analyzeTeamCoverage, computeDefenseMultiplier } from './universal/typeAnalyzer';
 import { getSpeciesTypeInfo } from './universal/typeData';
@@ -746,6 +747,84 @@ function testV24DamageCalcAndScopedRooms() {
   console.log('✓ v2.4 Crit Survival Damage Calc, SoulDual 2v2 Team Reroll & Team-Scoped Dupes Clause passed');
 }
 
+function testV25LiveSaveHpAndSync() {
+  // Build a real encrypted Gen 4 Platinum .sav with 2 Pokemon: 1 healthy (142/180 HP) & 1 fainted (0/155 HP)
+  const sav = new Uint8Array(0x80000);
+  const dv = new DataView(sav.buffer);
+  dv.setUint32(0xcf2c - 0x14 + 0x00, 10, true);
+  dv.setUint32(0xcf2c - 0x14 + 0x08, 0xcf2c, true);
+  sav[0x9c] = 2;
+  const pkHealthy = buildTestPk4({
+    pid: 0x12345678,
+    speciesId: 445, // Garchomp
+    itemId: 234, // Leftovers
+    abilityId: 8, // Sand Veil
+    level: 50,
+    moveIds: [89, 337, 14, 157],
+    evs: [0, 252, 0, 252, 0, 4],
+    ivs: [31, 31, 31, 31, 31, 31],
+    curHp: 142,
+    maxHp: 180,
+  });
+  const pkFainted = buildTestPk4({
+    pid: 0x87654321,
+    speciesId: 448, // Lucario
+    itemId: 0,
+    abilityId: 39,
+    level: 48,
+    moveIds: [370, 396, 245, 14],
+    evs: [0, 0, 0, 0, 0, 0],
+    ivs: [20, 20, 20, 20, 20, 20],
+    curHp: 0,
+    maxHp: 155,
+  });
+  sav.set(pkHealthy, 0xa0);
+  sav.set(pkFainted, 0xa0 + 236);
+
+  const parsed = parsePokemonSaveFile(sav);
+  assert.equal(parsed.party.length, 2);
+  assert.equal(parsed.party[0].species, 'Garchomp');
+  assert.equal(parsed.party[0].curHp, 142);
+  assert.equal(parsed.party[0].maxHp, 180);
+  assert.equal(parsed.party[0].fainted, false);
+  assert.equal(parsed.party[1].species, 'Lucario');
+  assert.equal(parsed.party[1].curHp, 0);
+  assert.equal(parsed.party[1].maxHp, 155);
+  assert.equal(parsed.party[1].fainted, true, '0 HP Pokemon must be flagged fainted=true!');
+
+  // Verify syncLivePartyIntoRun updates run cleanly without touching rival team
+  const run = createSoulLinkRun({
+    presetId: 'platinum',
+    mode: 'souldual_teams',
+    distinctSeeds: true,
+    seed: 'SYNC25',
+    playerNames: ['Matias', 'Pancho', 'Cami', 'Nico'],
+  });
+  const synced = syncLivePartyIntoRun(
+    run,
+    'p1',
+    parsed.party.map((m) => ({
+      species: m.species,
+      nickname: m.nickname,
+      level: m.level,
+      ability: m.ability,
+      item: m.item,
+      nature: m.nature,
+      curHp: m.curHp,
+      maxHp: m.maxHp,
+      fainted: Boolean(m.fainted),
+      moves: m.moves.filter(Boolean),
+    })),
+    parsed.gameLabel
+  );
+  assert.equal(synced.encounters[0].slots[0].species, 'Garchomp');
+  assert.equal(synced.encounters[0].slots[0].level, 50);
+  assert.equal(synced.encounters[0].teamStatuses?.teamA, 'team');
+  assert.equal(synced.encounters[0].teamStatuses?.teamB, undefined);
+
+  console.log('✓ v2.5 Live .sav HP/Faint (0 HP) binary parsing & syncLivePartyIntoRun passed');
+}
+
 testBlzAndNarc();
 testUniversalSettingsAndEncoder();
 testShowdownExporter();
@@ -756,4 +835,5 @@ testGen3To7SaveParsers();
 testTypeAnalyzerAndSoulLink();
 testPokeInfoAndSoulDual2v2();
 testV24DamageCalcAndScopedRooms();
-console.log('ALL V2.4 TESTS PASSED!');
+testV25LiveSaveHpAndSync();
+console.log('ALL V2.5 TESTS PASSED!');

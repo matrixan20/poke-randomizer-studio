@@ -15,10 +15,16 @@ import {
 } from './dexData';
 import { NATURES, ShowdownMon } from './showdown';
 
+export interface ParsedSaveMon extends ShowdownMon {
+  curHp?: number;
+  maxHp?: number;
+  fainted?: boolean;
+}
+
 export interface ParsedSaveResult {
   generation: number;
   gameLabel: string;
-  party: ShowdownMon[];
+  party: ParsedSaveMon[];
   warnings: string[];
 }
 
@@ -124,7 +130,9 @@ function makeMon(params: {
   ivs: { hp: number; atk: number; def: number; spa: number; spd: number; spe: number };
   moveIds: number[];
   gen: number;
-}): ShowdownMon | null {
+  curHp?: number;
+  maxHp?: number;
+}): ParsedSaveMon | null {
   const species = getSpeciesName(params.speciesId);
   if (!species) return null;
   const cleanNick =
@@ -137,6 +145,11 @@ function makeMon(params: {
     getMoveName(params.moveIds[2] || 0),
     getMoveName(params.moveIds[3] || 0),
   ];
+  const maxHp = params.maxHp && params.maxHp > 0 && params.maxHp <= 999 ? params.maxHp : undefined;
+  const curHp =
+    maxHp !== undefined && params.curHp !== undefined && params.curHp <= maxHp
+      ? params.curHp
+      : undefined;
   return {
     id: Math.random().toString(36).slice(2, 9),
     species,
@@ -149,13 +162,16 @@ function makeMon(params: {
     evs: params.evs,
     ivs: params.ivs,
     moves,
+    curHp,
+    maxHp,
+    fainted: maxHp !== undefined && curHp === 0,
   };
 }
 
 // =========================================================================
 // GEN 3 (GBA 128 KB: Ruby, Sapphire, Emerald, FireRed, LeafGreen)
 // =========================================================================
-function decodePk3(raw: Uint8Array): ShowdownMon | null {
+function decodePk3(raw: Uint8Array): ParsedSaveMon | null {
   if (raw.length < 100) return null;
   const pid = u32(raw, 0x00);
   const otid = u32(raw, 0x04);
@@ -206,6 +222,8 @@ function decodePk3(raw: Uint8Array): ShowdownMon | null {
   if (ivs.isEgg) return null;
 
   const level = raw[0x54] || 50;
+  const curHp = u16(raw, 0x56);
+  const maxHp = u16(raw, 0x58);
   const tid = otid & 0xffff;
   const sid = (otid >>> 16) & 0xffff;
 
@@ -221,6 +239,8 @@ function decodePk3(raw: Uint8Array): ShowdownMon | null {
     ivs: { hp: ivs.hp, atk: ivs.atk, def: ivs.def, spa: ivs.spa, spd: ivs.spd, spe: ivs.spe },
     moveIds,
     gen: 3,
+    curHp,
+    maxHp,
   });
 }
 
@@ -286,7 +306,7 @@ function verifyPk45Checksum(dec: Uint8Array): boolean {
   return sum === u16(dec, 0x06);
 }
 
-function decodePk4(raw: Uint8Array): ShowdownMon | null {
+function decodePk4(raw: Uint8Array): ParsedSaveMon | null {
   if (raw.length < 236) return null;
   const pid = u32(raw, 0x00);
   const checksum = u16(raw, 0x06);
@@ -320,6 +340,8 @@ function decodePk4(raw: Uint8Array): ShowdownMon | null {
   if (ivs.isEgg) return null;
 
   const level = dec[0x8c] || 50;
+  const curHp = u16(dec, 0x8e);
+  const maxHp = u16(dec, 0x90);
 
   return makeMon({
     speciesId,
@@ -333,6 +355,8 @@ function decodePk4(raw: Uint8Array): ShowdownMon | null {
     ivs: { hp: ivs.hp, atk: ivs.atk, def: ivs.def, spa: ivs.spa, spd: ivs.spd, spe: ivs.spe },
     moveIds,
     gen: 4,
+    curHp,
+    maxHp,
   });
 }
 
@@ -384,7 +408,7 @@ function tryParseGen4(bytes: Uint8Array): ParsedSaveResult | null {
 // =========================================================================
 // GEN 5 (NDS 512 KB: Black, White, Black 2, White 2, Boundless Black 2)
 // =========================================================================
-function decodePk5(raw: Uint8Array): ShowdownMon | null {
+function decodePk5(raw: Uint8Array): ParsedSaveMon | null {
   if (raw.length < 220) return null;
   const pid = u32(raw, 0x00);
   const checksum = u16(raw, 0x06);
@@ -420,6 +444,8 @@ function decodePk5(raw: Uint8Array): ShowdownMon | null {
   const natureIdx = dec[0x41];
   const nickname = ivs.isNicknamed ? decodeUtf16Nickname(dec, 0x48, 11) : '';
   const level = dec[0x8c] || 50;
+  const curHp = u16(dec, 0x8e);
+  const maxHp = u16(dec, 0x90);
 
   return makeMon({
     speciesId,
@@ -433,6 +459,8 @@ function decodePk5(raw: Uint8Array): ShowdownMon | null {
     ivs: { hp: ivs.hp, atk: ivs.atk, def: ivs.def, spa: ivs.spa, spd: ivs.spd, spe: ivs.spe },
     moveIds,
     gen: 5,
+    curHp,
+    maxHp,
   });
 }
 
@@ -475,7 +503,7 @@ function tryParseGen5(bytes: Uint8Array): ParsedSaveResult | null {
 // =========================================================================
 // GEN 6 & GEN 7 (3DS `main` saves: XY, ORAS, SM, USUM)
 // =========================================================================
-function decodePk67(raw: Uint8Array, gen: 6 | 7): ShowdownMon | null {
+function decodePk67(raw: Uint8Array, gen: 6 | 7): ParsedSaveMon | null {
   if (raw.length < 260) return null;
   const ec = u32(raw, 0x00);
   const checksum = u16(raw, 0x06);
@@ -515,6 +543,8 @@ function decodePk67(raw: Uint8Array, gen: 6 | 7): ShowdownMon | null {
 
   const nickname = ivs.isNicknamed ? decodeUtf16Nickname(dec, 0x40, 12) : '';
   const level = dec[0xec] || 50;
+  const curHp = u16(dec, 0xf0);
+  const maxHp = u16(dec, 0xf2);
 
   return makeMon({
     speciesId,
@@ -528,6 +558,8 @@ function decodePk67(raw: Uint8Array, gen: 6 | 7): ShowdownMon | null {
     ivs: { hp: ivs.hp, atk: ivs.atk, def: ivs.def, spa: ivs.spa, spd: ivs.spd, spe: ivs.spe },
     moveIds,
     gen,
+    curHp,
+    maxHp,
   });
 }
 
@@ -603,6 +635,8 @@ export function buildTestPk4(spec: {
   moveIds: [number, number, number, number];
   evs: [number, number, number, number, number, number]; // hp, atk, def, spe, spa, spd
   ivs: [number, number, number, number, number, number]; // hp, atk, def, spe, spa, spd
+  curHp?: number;
+  maxHp?: number;
 }): Uint8Array {
   const buf = new Uint8Array(236);
   const dv = new DataView(buf.buffer);
@@ -621,6 +655,8 @@ export function buildTestPk4(spec: {
     ((spec.ivs[5] & 31) << 25);
   dv.setUint32(0x38, ivWord >>> 0, true);
   buf[0x8c] = spec.level;
+  if (spec.curHp !== undefined) dv.setUint16(0x8e, spec.curHp, true);
+  if (spec.maxHp !== undefined) dv.setUint16(0x90, spec.maxHp, true);
 
   let sum = 0;
   for (let i = 0x08; i < 0x88; i += 2) sum = (sum + u16(buf, i)) & 0xffff;
@@ -643,6 +679,8 @@ export function buildTestPk5(spec: {
   moveIds: [number, number, number, number];
   evs: [number, number, number, number, number, number];
   ivs: [number, number, number, number, number, number];
+  curHp?: number;
+  maxHp?: number;
 }): Uint8Array {
   const buf = new Uint8Array(220);
   const dv = new DataView(buf.buffer);
@@ -662,6 +700,8 @@ export function buildTestPk5(spec: {
   dv.setUint32(0x38, ivWord >>> 0, true);
   buf[0x41] = spec.natureIdx;
   buf[0x8c] = spec.level;
+  if (spec.curHp !== undefined) dv.setUint16(0x8e, spec.curHp, true);
+  if (spec.maxHp !== undefined) dv.setUint16(0x90, spec.maxHp, true);
 
   let sum = 0;
   for (let i = 0x08; i < 0x88; i += 2) sum = (sum + u16(buf, i)) & 0xffff;
@@ -685,6 +725,8 @@ export function buildTestPk67(spec: {
   moveIds: [number, number, number, number];
   evs: [number, number, number, number, number, number];
   ivs: [number, number, number, number, number, number];
+  curHp?: number;
+  maxHp?: number;
 }): Uint8Array {
   const buf = new Uint8Array(260);
   const dv = new DataView(buf.buffer);
@@ -705,6 +747,8 @@ export function buildTestPk67(spec: {
     ((spec.ivs[5] & 31) << 25);
   dv.setUint32(0x74, ivWord >>> 0, true);
   buf[0xec] = spec.level;
+  if (spec.curHp !== undefined) dv.setUint16(0xf0, spec.curHp, true);
+  if (spec.maxHp !== undefined) dv.setUint16(0xf2, spec.maxHp, true);
 
   let sum = 0;
   for (let i = 0x08; i < 0xe8; i += 2) sum = (sum + u16(buf, i)) & 0xffff;

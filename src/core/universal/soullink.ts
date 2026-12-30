@@ -108,6 +108,31 @@ export interface RouteCatchCheckin {
   active: boolean;
 }
 
+export interface LivePartyMon {
+  species: string;
+  nickname: string;
+  level: number;
+  ability: string;
+  item: string;
+  nature: string;
+  curHp?: number;
+  maxHp?: number;
+  fainted: boolean;
+  shiny?: boolean;
+  moves: string[];
+}
+
+export interface LivePlayerTelemetry {
+  playerId: string;
+  playerName: string;
+  teamId: string;
+  gameLabel: string;
+  fileName?: string;
+  party: LivePartyMon[];
+  updatedAt: number;
+  source: 'browser_watcher' | 'server_watcher' | 'manual_sav';
+}
+
 export const PLAYER_COLORS = ['#8b5cf6', '#10b981', '#f59e0b', '#ec4899'] as const;
 
 export const RUN_MODE_META: Record<
@@ -231,6 +256,96 @@ export function detectDupesInRun(
     }
   }
   return { isDupe: matchedRoutes.length > 0, matchedRoutes };
+}
+
+/**
+ * Syncs a player's live parsed .sav party into their run encounters cleanly
+ * (updates existing species/nicknames/levels, fills pending slots, never overwrites dead routes!).
+ */
+export function syncLivePartyIntoRun(
+  run: SoulLinkRun,
+  targetPlayerId: string,
+  party: LivePartyMon[],
+  gameLabel: string
+): SoulLinkRun {
+  if (!party.length) return run;
+  const player = run.players.find((p) => p.id === targetPlayerId);
+  if (!player) return run;
+
+  const nextEncs = run.encounters.map((e) => ({
+    ...e,
+    teamStatuses: { ...(e.teamStatuses || {}) },
+    slots: e.slots.map((s) => ({ ...s })),
+  }));
+
+  for (const mon of party) {
+    if (!mon.species?.trim()) continue;
+    const existing = nextEncs.find((e) =>
+      e.slots.some(
+        (s) =>
+          s.playerId === targetPlayerId &&
+          ((s.species && s.species.toLowerCase() === mon.species.toLowerCase()) ||
+            (mon.nickname && s.nickname && s.nickname.toLowerCase() === mon.nickname.toLowerCase()))
+      )
+    );
+    if (existing) {
+      const slotSt = getSlotStatus(run, existing, targetPlayerId);
+      if (slotSt !== 'dead') {
+        if (run.mode === 'souldual_teams' || run.mode === 'dual') {
+          existing.teamStatuses[player.teamId] = 'team';
+        } else {
+          existing.status = 'team';
+        }
+      }
+      const sl = existing.slots.find((s) => s.playerId === targetPlayerId);
+      if (sl) {
+        sl.species = mon.species;
+        if (mon.nickname) sl.nickname = mon.nickname;
+        sl.level = mon.level;
+        if (mon.ability) sl.ability = mon.ability;
+      }
+    } else {
+      const avail = nextEncs.find(
+        (e) =>
+          getSlotStatus(run, e, targetPlayerId) !== 'dead' &&
+          (e.status === 'team' || e.status === 'pending') &&
+          e.slots.some((s) => s.playerId === targetPlayerId && !s.species.trim())
+      );
+      if (avail) {
+        if (run.mode === 'souldual_teams' || run.mode === 'dual') {
+          avail.teamStatuses[player.teamId] = 'team';
+        } else {
+          avail.status = 'team';
+        }
+        const sl = avail.slots.find((s) => s.playerId === targetPlayerId)!;
+        sl.species = mon.species;
+        sl.nickname = mon.nickname;
+        sl.level = mon.level;
+        if (mon.ability) sl.ability = mon.ability;
+      } else {
+        nextEncs.push({
+          id: `sav_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          route: `Auto-Sync (${gameLabel.split('—')[0].trim()})`,
+          status: run.mode === 'souldual_teams' || run.mode === 'dual' ? 'pending' : 'team',
+          teamStatuses:
+            run.mode === 'souldual_teams' || run.mode === 'dual' ? { [player.teamId]: 'team' } : {},
+          slots: run.players.map((p) =>
+            p.id === targetPlayerId
+              ? {
+                  playerId: p.id,
+                  species: mon.species,
+                  nickname: mon.nickname,
+                  level: mon.level,
+                  ability: mon.ability,
+                }
+              : { playerId: p.id, species: '', nickname: '', level: mon.level }
+          ),
+        });
+      }
+    }
+  }
+
+  return { ...run, encounters: nextEncs };
 }
 
 export function createSoulLinkRun(params: {

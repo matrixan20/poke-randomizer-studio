@@ -15,12 +15,16 @@ import { promisify } from 'node:util';
 import { applyRomPatch } from '../src/core/patcher/romPatcher';
 import { hashSeed } from '../src/core/platinum/rng';
 import { generateAntiSpoilerGuideHtml, parseGuideFromLog } from '../src/core/universal/guideGenerator';
+import { parsePokemonSaveFile } from '../src/core/universal/saveParser';
 import { UniversalSettings, encodeUniversalCode } from '../src/core/universal/settings';
 import {
   CoopCombatAlert,
+  LivePartyMon,
+  LivePlayerTelemetry,
   PlayerPackInfo,
   RouteCatchCheckin,
   SoulLinkRun,
+  syncLivePartyIntoRun,
 } from '../src/core/universal/soullink';
 import { encodeToUprFvxSettingsString } from '../src/core/universal/uprFvxEncoder';
 
@@ -66,6 +70,14 @@ let tunnelProc: ChildProcess | null = null;
 let publicTunnelUrl: string | null = null;
 let tunnelLastError: string | null = null;
 
+interface SaveWatcherHandle {
+  playerId: string;
+  filePath: string;
+  lastMtimeMs: number;
+  watcher: fs.FSWatcher | null;
+  interval: NodeJS.Timeout;
+}
+
 // Real-time Central Room supporting Solo / Dualocke / SoulLink / SoulDual 2v2 with Scoped Channels!
 interface CoopRoom {
   code: string;
@@ -76,6 +88,8 @@ interface CoopRoom {
   packGenStatus?: { active: boolean; current: number; total: number; message: string } | null;
   combatAlertsByScope: Record<string, CoopCombatAlert | null>;
   catchCheckinsByScope: Record<string, RouteCatchCheckin | null>;
+  liveTelemetryByPlayer: Record<string, LivePlayerTelemetry>;
+  watchedSaves: Record<string, SaveWatcherHandle>;
   clients: Set<http.ServerResponse>;
   updatedAt: number;
 }
@@ -143,6 +157,8 @@ function loadPersistedRooms(): void {
         packGenStatus: null,
         combatAlertsByScope: {},
         catchCheckinsByScope: {},
+        liveTelemetryByPlayer: {},
+        watchedSaves: {},
         clients: new Set(),
         updatedAt: raw.updatedAt || Date.now(),
       });
@@ -164,6 +180,10 @@ function getPrimaryCombatAlert(room: CoopRoom): CoopCombatAlert | null {
 }
 
 function serializeRoomPayload(room: CoopRoom) {
+  const watchedSavePaths: Record<string, string> = {};
+  for (const [pid, w] of Object.entries(room.watchedSaves || {})) {
+    watchedSavePaths[pid] = w.filePath;
+  }
   return {
     code: room.code,
     run: room.run,
@@ -174,10 +194,122 @@ function serializeRoomPayload(room: CoopRoom) {
     combatAlert: getPrimaryCombatAlert(room),
     combatAlertsByScope: room.combatAlertsByScope,
     catchCheckinsByScope: room.catchCheckinsByScope,
+    liveTelemetryByPlayer: room.liveTelemetryByPlayer,
+    watchedSavePaths,
     onlineCount: room.clients.size,
     publicUrl: publicTunnelUrl,
     updatedAt: room.updatedAt,
   };
+}
+
+// Discover recent Gen 3-7 save files (.sav, .dsv, 3DS main) in standard PC emulator folders
+const VALID_SAVE_SIZES = new Set([0x20000, 0x20010, 0x80000, 0x65600, 0x76000, 0x6be00, 0x6cc00]);
+function isLikelyPokemonSaveSize(size: number): boolean {
+  if (VALID_SAVE_SIZES.has(size)) return true;
+  if (size > 0x80000 && size <= 0x80100) return true; // DeSmuME .dsv
+  return false;
+}
+
+function discoverEmulatorSaves(): { path: string; name: string; emulator: string; sizeBytes: number; mtimeMs: number }[] {
+  const home = os.homedir();
+  const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+  const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+
+  const roots: { dir: string; emulator: string; maxDepth: number }[] = [
+    { dir: path.join(appData, 'melonDS'), emulator: 'melonDS', maxDepth: 3 },
+    { dir: path.join(localAppData, 'melonDS'), emulator: 'melonDS', maxDepth: 3 },
+    { dir: path.join(appData, 'Azahar', 'sdmc'), emulator: 'Azahar (3DS)', maxDepth: 6 },
+    { dir: path.join(appData, 'Citra', 'sdmc'), emulator: 'Citra (3DS)', maxDepth: 6 },
+    { dir: path.join(home, 'Documents'), emulator: 'Documentos', maxDepth: 3 },
+    { dir: path.join(home, 'Downloads'), emulator: 'Descargas', maxDepth: 2 },
+    { dir: path.resolve(ROOT, '..'), emulator: 'Carpeta Scratch', maxDepth: 2 },
+  ];
+
+  const found: { path: string; name: string; emulator: string; sizeBytes: number; mtimeMs: number }[] = [];
+  const seen = new Set<string>();
+
+  const walk = (dir: string, emulator: string, depth: number, maxDepth: number) => {
+    if (depth > maxDepth || !fs.existsSync(dir)) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (found.length >= 80) return;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (/^(node_modules|\.git|dist|engine|windows|program files)/i.test(ent.name)) continue;
+        walk(full, emulator, depth + 1, maxDepth);
+      } else if (ent.isFile()) {
+        const lower = ent.name.toLowerCase();
+        if (!lower.endsWith('.sav') && !lower.endsWith('.dsv') && lower !== 'main') continue;
+        try {
+          const st = fs.statSync(full);
+          if (!isLikelyPokemonSaveSize(st.size)) continue;
+          const norm = path.resolve(full).toLowerCase();
+          if (seen.has(norm)) continue;
+          seen.add(norm);
+          found.push({
+            path: full,
+            name: ent.name,
+            emulator,
+            sizeBytes: st.size,
+            mtimeMs: st.mtimeMs,
+          });
+        } catch {
+          // ignore unreadable file
+        }
+      }
+    }
+  };
+
+  for (const r of roots) walk(r.dir, r.emulator, 0, r.maxDepth);
+  return found.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 25);
+}
+
+function stopSaveWatcher(room: CoopRoom, playerId: string): void {
+  const existing = room.watchedSaves[playerId];
+  if (!existing) return;
+  try { existing.watcher?.close(); } catch { /* ignore */ }
+  clearInterval(existing.interval);
+  delete room.watchedSaves[playerId];
+}
+
+function applySaveFileToRoom(room: CoopRoom, playerId: string, filePath: string): LivePlayerTelemetry {
+  const player = room.run.players.find((p) => p.id === playerId) || room.run.players[0];
+  const raw = new Uint8Array(fs.readFileSync(filePath));
+  const parsed = parsePokemonSaveFile(raw);
+  const party: LivePartyMon[] = parsed.party.map((m) => ({
+    species: m.species,
+    nickname: m.nickname || '',
+    level: m.level,
+    ability: m.ability || '',
+    item: m.item || '',
+    nature: m.nature || 'Hardy',
+    curHp: m.curHp,
+    maxHp: m.maxHp,
+    fainted: Boolean(m.fainted),
+    shiny: m.shiny,
+    moves: m.moves.filter(Boolean),
+  }));
+  const telemetry: LivePlayerTelemetry = {
+    playerId: player.id,
+    playerName: player.name,
+    teamId: player.teamId,
+    gameLabel: parsed.gameLabel,
+    fileName: path.basename(filePath),
+    party,
+    updatedAt: Date.now(),
+    source: 'server_watcher',
+  };
+  room.liveTelemetryByPlayer[player.id] = telemetry;
+  room.run = syncLivePartyIntoRun(room.run, player.id, party, parsed.gameLabel);
+  room.updatedAt = Date.now();
+  saveRoomToDisk(room);
+  broadcastCoopRoom(room);
+  return telemetry;
 }
 
 function readJsonBody<T>(req: http.IncomingMessage): Promise<T> {
@@ -641,6 +773,11 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, publicUrl: null, tunnelRunning: false });
     }
 
+    // 1.6 Auto-discover recent PC emulator saves (.sav, .dsv, 3DS main) for 1-click Auto-Watcher
+    if (pathname === '/api/saves/discover' && req.method === 'GET') {
+      return sendJson(res, 200, { saves: discoverEmulatorSaves() });
+    }
+
     // 2. Universal Randomize (Solo streaming upload -> UPR-FVX CLI)
     if (pathname === '/api/randomize' && req.method === 'POST') {
       const origName = sanitizeFileName(decodeURIComponent(String(req.headers['x-filename'] || 'game.nds')));
@@ -823,6 +960,8 @@ const server = http.createServer(async (req, res) => {
         packGenStatus: null,
         combatAlertsByScope: {},
         catchCheckinsByScope: {},
+        liveTelemetryByPlayer: {},
+        watchedSaves: {},
         clients: new Set(),
         updatedAt: Date.now(),
       };
@@ -1048,6 +1187,110 @@ const server = http.createServer(async (req, res) => {
           combatAlert: getPrimaryCombatAlert(room),
           combatAlertsByScope: room.combatAlertsByScope,
         });
+      }
+
+      // Live Save Telemetry pushed by ANY player's Browser Auto-Watcher (Chrome/Edge) or manual .sav!
+      if (action === 'telemetry') {
+        const body = await readJsonBody<{
+          playerId: string;
+          playerName?: string;
+          gameLabel?: string;
+          fileName?: string;
+          party: LivePartyMon[];
+          source?: 'browser_watcher' | 'server_watcher' | 'manual_sav';
+          syncRun?: boolean;
+        }>(req);
+        if (!body?.playerId || !Array.isArray(body.party)) {
+          return sendJson(res, 400, { error: 'Faltan playerId y party para telemetría en vivo.' });
+        }
+        const player = room.run.players.find((p) => p.id === body.playerId) || room.run.players[0];
+        const telemetry: LivePlayerTelemetry = {
+          playerId: player.id,
+          playerName: body.playerName || player.name,
+          teamId: player.teamId,
+          gameLabel: body.gameLabel || 'Save Gen 3–7',
+          fileName: body.fileName,
+          party: body.party,
+          updatedAt: Date.now(),
+          source: body.source || 'browser_watcher',
+        };
+        room.liveTelemetryByPlayer[player.id] = telemetry;
+        if (body.syncRun !== false) {
+          room.run = syncLivePartyIntoRun(room.run, player.id, body.party, telemetry.gameLabel);
+        }
+        room.updatedAt = Date.now();
+        saveRoomToDisk(room);
+        broadcastCoopRoom(room);
+        return sendJson(res, 200, { ok: true, telemetry, run: room.run });
+      }
+
+      // Host PC Server-Side Save Auto-Watcher (fs.watch + atomic-save poll for melonDS / mGBA / Azahar)
+      if (action === 'watch-save') {
+        const body = await readJsonBody<{ playerId: string; filePath: string }>(req);
+        if (!body?.playerId || !body?.filePath) {
+          return sendJson(res, 400, { error: 'Indica playerId y la ruta del archivo .sav/.dsv/main.' });
+        }
+        const absPath = path.resolve(body.filePath);
+        if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+          return sendJson(res, 404, { error: `No se encontró el archivo de guardado: ${absPath}` });
+        }
+        stopSaveWatcher(room, body.playerId);
+
+        let initialTelemetry: LivePlayerTelemetry;
+        try {
+          initialTelemetry = applySaveFileToRoom(room, body.playerId, absPath);
+        } catch (err) {
+          return sendJson(res, 422, {
+            error: err instanceof Error ? err.message : 'No se pudo leer ese archivo .sav/.dsv/main.',
+          });
+        }
+
+        let lastMtimeMs = fs.statSync(absPath).mtimeMs;
+        let debounceTimer: NodeJS.Timeout | null = null;
+        const triggerReload = () => {
+          if (debounceTimer) clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(() => {
+            try {
+              if (!fs.existsSync(absPath)) return;
+              const st = fs.statSync(absPath);
+              if (st.mtimeMs === lastMtimeMs) return;
+              lastMtimeMs = st.mtimeMs;
+              applySaveFileToRoom(room, body.playerId, absPath);
+            } catch {
+              // ignore transient mid-write save locks from emulator; next tick retries cleanly
+            }
+          }, 350);
+        };
+
+        let watcher: fs.FSWatcher | null = null;
+        try {
+          watcher = fs.watch(path.dirname(absPath), (_ev, fname) => {
+            if (!fname || fname.toLowerCase() === path.basename(absPath).toLowerCase()) {
+              triggerReload();
+            }
+          });
+        } catch {
+          watcher = null;
+        }
+        const interval = setInterval(triggerReload, 2500);
+        room.watchedSaves[body.playerId] = {
+          playerId: body.playerId,
+          filePath: absPath,
+          lastMtimeMs,
+          watcher,
+          interval,
+        };
+        broadcastCoopRoom(room);
+        return sendJson(res, 200, { ok: true, filePath: absPath, telemetry: initialTelemetry });
+      }
+
+      if (action === 'unwatch-save') {
+        const body = await readJsonBody<{ playerId: string }>(req);
+        if (body?.playerId) {
+          stopSaveWatcher(room, body.playerId);
+          broadcastCoopRoom(room);
+        }
+        return sendJson(res, 200, { ok: true });
       }
 
       // Scoped Route First-Catch Check-in (Simultaneous Reveal + Dupes Check + 1-click Save)

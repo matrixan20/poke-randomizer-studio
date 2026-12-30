@@ -38,6 +38,7 @@ import {
   DuelRecord,
   EncounterStatus,
   LinkedRouteEncounter,
+  LivePlayerTelemetry,
   RUN_MODE_META,
   RouteCatchCheckin,
   RunMode,
@@ -49,8 +50,10 @@ import {
   migrateLegacyRun,
   parseShowdownBattleLog,
   shuffleSoulDualTeams,
+  syncLivePartyIntoRun,
 } from '../core/universal/soullink';
 import { InfoCallout } from './Controls';
+import { LiveSaveSyncPanel } from './LiveSaveSyncPanel';
 import { TeamCoveragePanel } from './TeamCoveragePanel';
 
 const STORAGE_KEY = 'prs2_locke_runs_v1';
@@ -137,6 +140,8 @@ export function LockeTrackerTab({
   const [onlineCount, setOnlineCount] = useState<number>(0);
   const [combatAlertsByScope, setCombatAlertsByScope] = useState<Record<string, CoopCombatAlert | null>>({});
   const [catchCheckinsByScope, setCatchCheckinsByScope] = useState<Record<string, RouteCatchCheckin | null>>({});
+  const [liveTelemetryByPlayer, setLiveTelemetryByPlayer] = useState<Record<string, LivePlayerTelemetry>>({});
+  const [watchedSavePaths, setWatchedSavePaths] = useState<Record<string, string>>({});
   const [privateTeamView, setPrivateTeamView] = useState<boolean>(true);
   const [alertRouteInput, setAlertRouteInput] = useState<string>('');
   const [checkinSpeciesDraft, setCheckinSpeciesDraft] = useState<string>('');
@@ -264,6 +269,8 @@ export function LockeTrackerTab({
           combatAlert: CoopCombatAlert | null;
           combatAlertsByScope?: Record<string, CoopCombatAlert | null>;
           catchCheckinsByScope?: Record<string, RouteCatchCheckin | null>;
+          liveTelemetryByPlayer?: Record<string, LivePlayerTelemetry>;
+          watchedSavePaths?: Record<string, string>;
           onlineCount: number;
         };
         setOnlineCount(msg.onlineCount || 1);
@@ -276,6 +283,12 @@ export function LockeTrackerTab({
         }
         if (msg.catchCheckinsByScope) {
           setCatchCheckinsByScope(msg.catchCheckinsByScope);
+        }
+        if (msg.liveTelemetryByPlayer) {
+          setLiveTelemetryByPlayer(msg.liveTelemetryByPlayer);
+        }
+        if (msg.watchedSavePaths) {
+          setWatchedSavePaths(msg.watchedSavePaths);
         }
         if (msg.run) {
           skipNextPushRef.current = true;
@@ -603,6 +616,20 @@ export function LockeTrackerTab({
         };
       }),
     }));
+  };
+
+  const handleApplyFaintChainDeathFromLive = (playerId: string, species: string) => {
+    const matchedEnc = activeRun.encounters.find((e) =>
+      e.slots.some(
+        (s) => s.playerId === playerId && s.species.trim().toLowerCase() === species.trim().toLowerCase()
+      )
+    );
+    if (!matchedEnc) {
+      setFeedback(`No se encontró una ruta asignada para ${species}. Búscalo en la lista y pulsa 💀.`);
+      setTimeout(() => setFeedback(null), 3500);
+      return;
+    }
+    handleChainDeathClick(matchedEnc.id, playerId);
   };
 
   const handleChainDeathClick = (encId: string, playerId: string) => {
@@ -1332,6 +1359,30 @@ export function LockeTrackerTab({
                 </div>
               </div>
             </div>
+
+            {/* LIVE .SAV AUTO-WATCHER & REAL-TIME PARTY HUD (melonDS / mGBA / Azahar) */}
+            <LiveSaveSyncPanel
+              activeRun={activeRun}
+              activePlayer={activePlayer}
+              visiblePlayers={visiblePlayers}
+              currentCap={currentCap}
+              roomCode={roomCode}
+              serverOnline={serverOnline}
+              liveTelemetryByPlayer={liveTelemetryByPlayer}
+              watchedSavePaths={watchedSavePaths}
+              onTelemetryParsedLocal={(telemetry) => {
+                setLiveTelemetryByPlayer((prev) => ({ ...prev, [telemetry.playerId]: telemetry }));
+                updateRun((r) =>
+                  syncLivePartyIntoRun(r, telemetry.playerId, telemetry.party, telemetry.gameLabel)
+                );
+                setFeedback(
+                  `📡 Auto-Sync: ${telemetry.party.length} Pokémon actualizados para ${telemetry.playerName} (${telemetry.gameLabel}).`
+                );
+                setTimeout(() => setFeedback(null), 3000);
+              }}
+              onApplyFaintChainDeath={handleApplyFaintChainDeathFromLive}
+              onSendPartyToShowdown={onSendTeamToShowdown}
+            />
 
             {/* CO-OP REAL-TIME SYNC & COMBAT CHECK-IN BAR */}
             {activeRun.players.length >= 2 && (

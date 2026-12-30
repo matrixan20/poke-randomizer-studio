@@ -578,10 +578,10 @@ export default function App() {
               </div>
               <div className="min-w-0">
                 <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-white truncate">
-                  PokeRandomizer Studio v2.4
+                  PokeRandomizer Studio v2.5
                 </h1>
                 <p className="text-[11px] text-slate-400 truncate">
-                  Servidor Multijugador &amp; Universal Gen 1–7 · Packs por jugador · SoulLink / Dual / 2v2
+                  Servidor Multijugador &amp; Universal Gen 1–7 · Packs · Auto-Sync .sav en vivo
                 </p>
               </div>
             </div>
