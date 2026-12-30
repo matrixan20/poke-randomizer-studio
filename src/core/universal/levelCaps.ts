@@ -116,6 +116,23 @@ export const GAME_LEVEL_CAPS: GameCapPreset[] = [
     ],
   },
   {
+    id: 'swsh',
+    name: 'Espada / Escudo (Gen 8 · Switch)',
+    gen: 8,
+    caps: [
+      { id: 'g1', label: 'Medalla 1 (Planta)', leader: 'Percy (Milo)', baseCap: 20 },
+      { id: 'g2', label: 'Medalla 2 (Agua)', leader: 'Cathy (Nessa)', baseCap: 24 },
+      { id: 'g3', label: 'Medalla 3 (Fuego)', leader: 'Naboru (Kabu)', baseCap: 27 },
+      { id: 'g4', label: 'Medalla 4 (Lucha/Fantasma)', leader: 'Judith / Alistair (Bea / Allister)', baseCap: 36 },
+      { id: 'g5', label: 'Medalla 5 (Hada)', leader: 'Sally (Opal)', baseCap: 38 },
+      { id: 'g6', label: 'Medalla 6 (Roca/Hielo)', leader: 'Morris / Mel (Gordie / Melony)', baseCap: 42 },
+      { id: 'g7', label: 'Medalla 7 (Siniestro)', leader: 'Nerio (Piers)', baseCap: 46 },
+      { id: 'g8', label: 'Medalla 8 (Dragón)', leader: 'Roy (Raihan)', baseCap: 48 },
+      { id: 'rose', label: 'Jefe Historia', leader: 'Presidente Rose', baseCap: 57 },
+      { id: 'champ', label: 'Campeón Galar', leader: 'Lionel (Leon)', baseCap: 65 },
+    ],
+  },
+  {
     id: 'emerald',
     name: 'Pokémon Esmeralda (Gen 3 · GBA)',
     gen: 3,

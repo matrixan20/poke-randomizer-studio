@@ -1,6 +1,6 @@
-﻿# PokeRandomizer Studio — Native Desktop App Launcher (Windows)
-# Starts the local server cleanly (minimized) if not running, waits until ready,
-# and opens the app in a native frameless Desktop Window (Chrome/Edge --app mode).
+﻿# PokeRandomizer Studio v2.6 — Native Desktop App Launcher (Windows · Zero-Install Portable)
+# Uses bundled engine\node\node.exe (or system node) + standalone dist-server\server.mjs (no node_modules needed!),
+# starts the local server minimized if not running, and opens in a native frameless Desktop Window.
 
 $ErrorActionPreference = 'SilentlyContinue'
 $root = Split-Path -Parent $PSScriptRoot
@@ -12,23 +12,36 @@ function Show-ErrorPopup([string]$msg) {
   [System.Windows.Forms.MessageBox]::Show($msg, 'PokeRandomizer Studio', 'OK', 'Warning') | Out-Null
 }
 
-# 1. Verify Node.js is installed
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-  Show-ErrorPopup "Node.js no esta instalado en este PC.`n`nDescargalo gratis (version LTS) desde:`nhttps://nodejs.org`n`nLuego vuelve a abrir PokeRandomizer Studio."
+function Resolve-NodeExe {
+  $portable = Join-Path $root 'engine\node\node.exe'
+  if (Test-Path $portable) { return $portable }
+  $sys = Get-Command node -ErrorAction SilentlyContinue
+  if ($sys) { return $sys.Source }
+  return $null
+}
+
+# 1. Auto-run zero-install portable setup if Node, dist, or server bundle is missing
+$nodeExe = Resolve-NodeExe
+$distHtml = Join-Path $root 'dist\index.html'
+$distServer = Join-Path $root 'dist-server\server.mjs'
+$hasServer = (Test-Path $distServer) -or (Test-Path (Join-Path $root 'node_modules'))
+
+if (-not $nodeExe -or -not (Test-Path $distHtml) -or -not $hasServer) {
+  $setupScript = Join-Path $root 'setup.ps1'
+  $p = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$setupScript`"" -WorkingDirectory $root -Wait -PassThru
+  if ($p.ExitCode -ne 0) {
+    Show-ErrorPopup "La preparacion inicial no pudo completarse. Ejecuta Iniciar_PokeRandomizer.bat para ver el detalle."
+    exit 1
+  }
+  $nodeExe = Resolve-NodeExe
+}
+
+if (-not $nodeExe) {
+  Show-ErrorPopup "No se encontro Node.js portable ni del sistema. Ejecuta Iniciar_PokeRandomizer.bat para descargarlo automaticamente."
   exit 1
 }
 
-# 2. First-run automatic setup if node_modules or dist is missing
-if (-not (Test-Path (Join-Path $root 'node_modules')) -or -not (Test-Path (Join-Path $root 'dist\index.html'))) {
-  $setupScript = Join-Path $root 'setup.ps1'
-  $p = Start-Process powershell.exe -ArgumentList "-ExecutionPolicy Bypass -File `"$setupScript`"" -WorkingDirectory $root -Wait -PassThru
-  if ($p.ExitCode -ne 0) {
-    Show-ErrorPopup "La instalacion inicial no pudo completarse. Ejecuta Iniciar_PokeRandomizer.bat para ver el detalle."
-    exit 1
-  }
-}
-
-# 3. Check if server is already running; if not, start minimized in background
+# 2. Check if server is already running; if not, start minimized in background
 function Test-ServerReady {
   try {
     $r = Invoke-WebRequest -Uri "http://127.0.0.1:$port/api/status" -UseBasicParsing -TimeoutSec 2
@@ -39,15 +52,19 @@ function Test-ServerReady {
 }
 
 if (-not (Test-ServerReady)) {
-  $cmdArgs = "/c title PokeRandomizer Studio Server (No cerrar mientras juegas) && npx tsx server/index.ts"
+  if (Test-Path $distServer) {
+    $cmdArgs = "/c title PokeRandomizer Studio Server (No cerrar mientras juegas) && `"$nodeExe`" `"$distServer`""
+  } else {
+    $cmdArgs = "/c title PokeRandomizer Studio Server (No cerrar mientras juegas) && npx tsx server/index.ts"
+  }
   Start-Process cmd.exe -ArgumentList $cmdArgs -WorkingDirectory $root -WindowStyle Minimized
   for ($i = 0; $i -lt 30; $i++) {
-    Start-Sleep -Milliseconds 500
+    Start-Sleep -Milliseconds 350
     if (Test-ServerReady) { break }
   }
 }
 
-# 4. Open in Native App Window Mode (Chrome or Edge --app=URL -> no browser tabs/bar!)
+# 3. Open in Native App Window Mode (Chrome or Edge --app=URL -> no browser tabs/bar!)
 $browserCandidates = @(
   "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
   "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",

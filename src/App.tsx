@@ -8,6 +8,8 @@ import {
   Download,
   FileText,
   Flame,
+  FolderSearch,
+  Gamepad2,
   Heart,
   HelpCircle,
   Layers,
@@ -47,6 +49,7 @@ import { generateRandomSeed } from './core/platinum/rng';
 import { generateAntiSpoilerGuideHtml, parseGuideFromLog } from './core/universal/guideGenerator';
 import { GAME_LEVEL_CAPS, computeAdjustedCap } from './core/universal/levelCaps';
 import { DetectedRom, detectRomFromHeader } from './core/universal/romDetector';
+import { SWSH_OVERWORLD_LABELS } from './core/universal/swshEncoder';
 import { ShowdownMon } from './core/universal/showdown';
 import {
   DEFAULT_UNIVERSAL_SETTINGS,
@@ -64,12 +67,29 @@ interface ServerStatus {
   online: boolean;
   engine: string;
   javaAvailable: boolean;
+  swshAvailable?: boolean;
+  ryujinxAvailable?: boolean;
   xdeltaAvailable: boolean;
   cloudflaredAvailable?: boolean;
   tunnelRunning?: boolean;
   publicUrl?: string | null;
   lanUrls: string[];
   port: number;
+}
+
+interface DetectedSwitchDump {
+  id: string;
+  rootPath: string;
+  sourceRomfs: string;
+  sourceExefs: string;
+  gameVersion: 'Sword' | 'Shield';
+  gameName: string;
+  titleId: string;
+  buildId: string;
+  isV132: boolean;
+  hasExefs: boolean;
+  valid: boolean;
+  missingFiles: string[];
 }
 
 interface UnifiedOutput {
@@ -86,6 +106,8 @@ interface UnifiedOutput {
   logUrl?: string | null;
   guideUrl?: string | null;
   localRomBytes?: Uint8Array;
+  isSwitchMod?: boolean;
+  ryujinxInstalledPath?: string | null;
 }
 
 export default function App() {
@@ -111,6 +133,13 @@ export default function App() {
   const [romFile, setRomFile] = useState<File | null>(null);
   const [detected, setDetected] = useState<DetectedRom | null>(null);
   const [romError, setRomError] = useState<string | null>(null);
+
+  // Nintendo Switch Gen 8 (Sword / Shield v1.3.2) Dump Picker state
+  const [platformMode, setPlatformMode] = useState<'classic' | 'switch'>('classic');
+  const [switchDumps, setSwitchDumps] = useState<DetectedSwitchDump[]>([]);
+  const [selectedSwitchDump, setSelectedSwitchDump] = useState<DetectedSwitchDump | null>(null);
+  const [switchPathInput, setSwitchPathInput] = useState('');
+  const [switchDiscoverBusy, setSwitchDiscoverBusy] = useState(false);
 
   const [preset, setPreset] = useState<PresetId>('classic');
   const [settings, setSettings] = useState<UniversalSettings>(() => ({
@@ -179,6 +208,14 @@ export default function App() {
       .then(async (data) => {
         if (!alive || !data?.online) return;
         setServerStatus(data as ServerStatus);
+        if (data.swshAvailable) {
+          fetch('/api/switch/discover')
+            .then((r) => (r.ok ? r.json() : null))
+            .then((sw) => {
+              if (alive && Array.isArray(sw?.dumps)) setSwitchDumps(sw.dumps as DetectedSwitchDump[]);
+            })
+            .catch(() => { /* ignore */ });
+        }
         if (qRoom) {
           setUrlRoomInfo({ code: qRoom, player: qPlayer });
           if (qPlayer) setMyPlayerName(qPlayer);
@@ -216,6 +253,87 @@ export default function App() {
   }, []);
 
   const isServerUniversal = Boolean(serverStatus?.online && serverStatus.javaAvailable);
+  const isSwitchEngineReady = Boolean(serverStatus?.online && serverStatus.swshAvailable);
+
+  const selectSwitchDump = (dump: DetectedSwitchDump) => {
+    setRomError(null);
+    setOutput(null);
+    setRomFile(null);
+    setSelectedSwitchDump(dump);
+    setSwitchPathInput(dump.rootPath);
+    setPlatformMode('switch');
+    setDetected({
+      fileName: dump.rootPath,
+      sizeBytes: 0,
+      platform: 'SWITCH',
+      generation: 8,
+      gameName: dump.gameName,
+      romCode: dump.titleId,
+      levelCapPresetId: 'swsh',
+      switchInfo: {
+        gameVersion: dump.gameVersion,
+        titleId: dump.titleId,
+        buildId: dump.buildId,
+        isV132: dump.isV132,
+        sourceRomfs: dump.sourceRomfs,
+        sourceExefs: dump.sourceExefs,
+        hasExefs: dump.hasExefs,
+      },
+      capabilities: {
+        hasAbilities: true,
+        hasMegas: false,
+        hasMoveTutors: true,
+        hasShops: true,
+        hasTotems: false,
+        hasReusableTmTweak: false,
+        hasForgettableHms: false,
+        hasOfflineBrowserEngine: false,
+        is3ds: false,
+        isSwitch: true,
+      },
+    });
+  };
+
+  const handleDiscoverSwitchDumps = async () => {
+    setSwitchDiscoverBusy(true);
+    setRomError(null);
+    try {
+      const resp = await fetch('/api/switch/discover');
+      const data = await resp.json();
+      if (Array.isArray(data?.dumps)) {
+        setSwitchDumps(data.dumps as DetectedSwitchDump[]);
+        if (data.dumps.length === 0) {
+          setRomError('No se encontraron dumps de Espada/Escudo automáticamente. Pega la ruta de la carpeta con Romfs abajo.');
+        }
+      }
+    } catch {
+      setRomError('No se pudo escanear dumps de Switch en el servidor.');
+    } finally {
+      setSwitchDiscoverBusy(false);
+    }
+  };
+
+  const handleInspectSwitchPath = async () => {
+    if (!switchPathInput.trim()) return;
+    setSwitchDiscoverBusy(true);
+    setRomError(null);
+    try {
+      const resp = await fetch('/api/switch/inspect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folderPath: switchPathInput.trim() }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data?.dump) {
+        throw new Error(data?.error || 'Carpeta de dump Switch no válida.');
+      }
+      selectSwitchDump(data.dump as DetectedSwitchDump);
+    } catch (err) {
+      setRomError(err instanceof Error ? err.message : 'Error inspeccionando la carpeta Switch.');
+    } finally {
+      setSwitchDiscoverBusy(false);
+    }
+  };
 
   const updateSetting = <K extends keyof UniversalSettings>(key: K, val: UniversalSettings[K]) => {
     setPreset('custom');
@@ -232,6 +350,8 @@ export default function App() {
   const handleLoadRom = async (file: File) => {
     setRomError(null);
     setOutput(null);
+    setSelectedSwitchDump(null);
+    setPlatformMode('classic');
     try {
       const headerSlice = new Uint8Array(await file.slice(0, 512).arrayBuffer());
       const info = detectRomFromHeader(headerSlice, file.name, file.size);
@@ -345,12 +465,108 @@ export default function App() {
   };
 
   const handleRandomize = async () => {
-    if (!romFile || !detected) return;
+    const isSwitchRun = Boolean(detected?.capabilities.isSwitch && selectedSwitchDump);
+    if (!detected || (!isSwitchRun && !romFile)) return;
     setBusy(true);
     setOutput(null);
     setRomError(null);
 
     try {
+      if (isSwitchRun && selectedSwitchDump) {
+        const isMultiplayerSwitch = isSwitchEngineReady && (Boolean(activeRoom) || sessionMode !== 'solo');
+        if (isMultiplayerSwitch) {
+          let roomToUse = activeRoom;
+          if (!roomToUse) {
+            setProgress({ pct: 12, msg: 'Creando Sala Central Switch en el servidor...' });
+            roomToUse = await handleCreateLobbyRoom();
+          }
+          if (!roomToUse) throw new Error('No se pudo inicializar la sala multijugador.');
+          setProgress({
+            pct: 35,
+            msg: `Generando Mod Packs Switch (${roomToUse.run.players.length} jugadores: RomFS + ExLaunch + Guía) en Sala ${roomToUse.code}...`,
+          });
+          const resp = await fetch(`/api/coop/${encodeURIComponent(roomToUse.code)}/generate-switch-packs`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ folderPath: selectedSwitchDump.rootPath, settings }),
+          });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.error || 'Error generando Mod Packs Switch en la sala.');
+          setActiveRoom(data as ActiveRoomSnapshot);
+          setProgress({ pct: 100, msg: `¡Mod Packs Switch listos para los ${data.run.players.length} jugadores!` });
+
+          const firstPack =
+            Object.values((data.packs || {}) as Record<string, {
+              playerName: string;
+              seed: string;
+              romFileName: string;
+              sizeBytes: number;
+              romUrl: string;
+              guideUrl: string | null;
+              logUrl: string | null;
+              starters: string[];
+            }>).find((p) => p.playerName.toLowerCase() === myPlayerName.toLowerCase()) ||
+            Object.values((data.packs || {}) as Record<string, {
+              playerName: string;
+              seed: string;
+              romFileName: string;
+              sizeBytes: number;
+              romUrl: string;
+              guideUrl: string | null;
+              logUrl: string | null;
+              starters: string[];
+            }>)[0];
+          if (firstPack) {
+            setOutput({
+              suggestedFileName: firstPack.romFileName,
+              sizeBytes: firstPack.sizeBytes,
+              elapsedMs: 0,
+              seed: firstPack.seed,
+              starters: firstPack.starters || [],
+              levelCaps: [],
+              appliedTweaks: [`Sala ${data.code}: ${Object.keys(data.packs || {}).length} Mod Packs Switch listos`],
+              overviewLines: [],
+              spoilerText: '',
+              downloadUrl: firstPack.romUrl,
+              logUrl: firstPack.logUrl,
+              guideUrl: firstPack.guideUrl,
+              isSwitchMod: true,
+            });
+          }
+        } else {
+          setProgress({
+            pct: 25,
+            msg: `Randomizando ${selectedSwitchDump.gameName} (RomFS + ExLaunch Caminantes + Entrenadores + Guía)...`,
+          });
+          const resp = await fetch('/api/switch/randomize', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ folderPath: selectedSwitchDump.rootPath, settings }),
+          });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.error || 'Error en el motor Switch Gen 8.');
+          setProgress({ pct: 100, msg: '¡Mod Pack Switch listo!' });
+          setOutput({
+            suggestedFileName: data.suggestedFileName,
+            sizeBytes: data.sizeBytes,
+            elapsedMs: data.elapsedMs,
+            seed: data.seed,
+            starters: data.starters || [],
+            levelCaps: data.levelCaps || [],
+            appliedTweaks: data.appliedTweaks || [],
+            overviewLines: data.overviewLines || [],
+            spoilerText: data.spoilerPreview || '',
+            downloadUrl: data.downloadUrl,
+            logUrl: data.logUrl,
+            guideUrl: data.guideUrl,
+            isSwitchMod: true,
+            ryujinxInstalledPath: data.ryujinxInstalledPath || null,
+          });
+        }
+        return;
+      }
+
+      if (!romFile) return;
       const isMultiplayerServerRun = isServerUniversal && (Boolean(activeRoom) || sessionMode !== 'solo');
 
       if (isMultiplayerServerRun) {
@@ -565,7 +781,13 @@ export default function App() {
   };
 
   const caps = detected?.capabilities;
-  const canRunNow = Boolean(romFile && detected && (isServerUniversal || detected.capabilities.hasOfflineBrowserEngine));
+  const isSwitchSelected = Boolean(detected?.capabilities.isSwitch && selectedSwitchDump);
+  const canRunNow = Boolean(
+    detected &&
+      (isSwitchSelected
+        ? isSwitchEngineReady
+        : romFile && (isServerUniversal || detected.capabilities.hasOfflineBrowserEngine))
+  );
 
   return (
     <div className="min-h-screen bg-[#090d16] text-slate-100 pb-28">
@@ -581,10 +803,10 @@ export default function App() {
               </div>
               <div className="min-w-0">
                 <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-white truncate">
-                  PokeRandomizer Studio v2.5
+                  PokeRandomizer Studio v2.6
                 </h1>
                 <p className="text-[11px] text-slate-400 truncate">
-                  Servidor Multijugador &amp; Universal Gen 1–7 · Packs · Auto-Sync .sav en vivo
+                  Universal Gen 1–8 (GB → 3DS + Switch Espada/Escudo) · Multijugador · Auto-Sync en vivo
                 </p>
               </div>
             </div>
@@ -603,8 +825,10 @@ export default function App() {
               {isServerUniversal ? (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
                   <Wifi className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Motor Universal Gen 1–7</span>
-                  <span className="sm:hidden">Gen 1–7</span>
+                  <span className="hidden sm:inline">
+                    {isSwitchEngineReady ? 'Universal Gen 1–8 + Switch' : 'Motor Universal Gen 1–7'}
+                  </span>
+                  <span className="sm:hidden">{isSwitchEngineReady ? 'Gen 1–8' : 'Gen 1–7'}</span>
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 border border-amber-500/35 px-2.5 py-1 text-[11px] font-bold text-amber-300">
@@ -723,11 +947,11 @@ export default function App() {
 
         {activeTab === 'randomizer' && (
           <>
-            {/* STEP 1: UNIVERSAL ROM DROPZONE */}
+            {/* STEP 1: UNIVERSAL ROM DROPZONE + NINTENDO SWITCH GEN 8 DUMP PICKER */}
             <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs font-bold uppercase tracking-wider text-violet-400">
-                  Paso 1 · Carga cualquier ROM Pokémon (Gen 1 a Gen 7)
+                  Paso 1 · Selecciona tu Juego (Gen 1–7 ROM o Switch Gen 8)
                 </div>
                 {detected && (
                   <span className="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
@@ -736,79 +960,208 @@ export default function App() {
                 )}
               </div>
 
-              <label
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const f = e.dataTransfer.files?.[0];
-                  if (f) handleLoadRom(f);
-                }}
-                className={`block cursor-pointer rounded-xl border-2 border-dashed p-5 text-center transition-all ${
-                  detected
-                    ? 'border-emerald-500/40 bg-emerald-500/5 hover:border-emerald-400/60'
-                    : 'border-slate-700 hover:border-violet-400 bg-slate-950/60'
-                }`}
-              >
-                <input
-                  type="file"
-                  accept=".gb,.gbc,.gba,.nds,.3ds,.cia,.cxi"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleLoadRom(f);
+              {/* Platform Mode Toggle: Classic ROMs (Gen 1-7) vs Nintendo Switch (Gen 8 SwSh) */}
+              <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-950/80 border border-slate-800 p-1">
+                <button
+                  type="button"
+                  onClick={() => setPlatformMode('classic')}
+                  className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-extrabold transition-all ${
+                    platformMode === 'classic'
+                      ? 'bg-violet-500 text-white shadow'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
+                  }`}
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Gen 1–7 (GB · GBA · NDS · 3DS)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlatformMode('switch');
+                    if (isSwitchEngineReady && switchDumps.length === 0) handleDiscoverSwitchDumps();
                   }}
-                />
-                {detected ? (
-                  <div className="space-y-2">
-                    <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/20 px-3 py-1 text-xs font-bold text-emerald-300">
-                      <Check className="h-3.5 w-3.5" />
-                      {detected.gameName}
-                    </div>
-                    <div className="text-sm font-semibold text-white break-all">{detected.fileName}</div>
-                    <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-400">
-                      <span>{(detected.sizeBytes / 1024 / 1024).toFixed(1)} MB</span>
-                      <span>·</span>
-                      <span>Plataforma {detected.platform}</span>
-                      {detected.capabilities.hasMegas && (
-                        <>
-                          <span>·</span>
-                          <span className="text-fuchsia-300 font-semibold">Soporta Megaevoluciones</span>
-                        </>
-                      )}
-                      {detected.capabilities.hasTotems && (
-                        <>
-                          <span>·</span>
-                          <span className="text-amber-300 font-semibold">Soporta Pokémon Dominantes</span>
-                        </>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-violet-300 pt-1">Toca aquí para cambiar de ROM</div>
-                  </div>
-                ) : (
-                  <div className="flex flex-col items-center gap-2">
-                    <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-violet-500/15 text-violet-300">
-                      <Upload className="h-6 w-6" />
-                    </div>
-                    <div className="text-sm sm:text-base font-bold text-slate-100">
-                      Toca o arrastra tu ROM (.gb, .gbc, .gba, .nds, .3ds, .cia, .cxi)
-                    </div>
-                    <div className="text-xs text-slate-400 max-w-lg leading-relaxed">
-                      Soporta <strong>Rojo/Azul/Amarillo, Oro/Plata/Cristal, Rubí/Zafiro/Esmeralda/Rojo Fuego</strong>,{' '}
-                      <strong>Diamante/Perla/Platino/HeartGold/SoulSilver/Negro/Blanco 1 y 2</strong>, y{' '}
-                      <strong>3DS (X/Y, Rubí Omega/Zafiro Alfa, Sol/Luna, Ultrasol/Ultraluna)</strong>.
-                    </div>
-                  </div>
-                )}
-              </label>
+                  className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-extrabold transition-all ${
+                    platformMode === 'switch'
+                      ? 'bg-gradient-to-r from-rose-500 to-sky-500 text-white shadow'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
+                  }`}
+                >
+                  <Gamepad2 className="h-3.5 w-3.5" />
+                  <span>Switch Gen 8 (Espada / Escudo)</span>
+                </button>
+              </div>
 
-              {detected?.capabilities.is3ds && (
-                <ToggleRow
-                  label="Exportar 3DS en formato LayeredFS (.zip rápido)"
-                  hint="Recomendado para Rubí Omega / Ultrasol: en vez de reconstruir un archivo de 3 GB, exporta en segundos la carpeta LayeredFS en .zip lista para Citra / Azahar / Luma3DS."
-                  checked={settings.output3dsLayeredFs}
-                  onChange={(v) => updateSetting('output3dsLayeredFs', v)}
-                  tag="3DS"
-                />
+              {platformMode === 'classic' ? (
+                <>
+                  <label
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const f = e.dataTransfer.files?.[0];
+                      if (f) handleLoadRom(f);
+                    }}
+                    className={`block cursor-pointer rounded-xl border-2 border-dashed p-5 text-center transition-all ${
+                      detected && !isSwitchSelected
+                        ? 'border-emerald-500/40 bg-emerald-500/5 hover:border-emerald-400/60'
+                        : 'border-slate-700 hover:border-violet-400 bg-slate-950/60'
+                    }`}
+                  >
+                    <input
+                      type="file"
+                      accept=".gb,.gbc,.gba,.nds,.3ds,.cia,.cxi"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleLoadRom(f);
+                      }}
+                    />
+                    {detected && !isSwitchSelected ? (
+                      <div className="space-y-2">
+                        <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/20 px-3 py-1 text-xs font-bold text-emerald-300">
+                          <Check className="h-3.5 w-3.5" />
+                          {detected.gameName}
+                        </div>
+                        <div className="text-sm font-semibold text-white break-all">{detected.fileName}</div>
+                        <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-400">
+                          <span>{(detected.sizeBytes / 1024 / 1024).toFixed(1)} MB</span>
+                          <span>·</span>
+                          <span>Plataforma {detected.platform}</span>
+                          {detected.capabilities.hasMegas && (
+                            <>
+                              <span>·</span>
+                              <span className="text-fuchsia-300 font-semibold">Soporta Megaevoluciones</span>
+                            </>
+                          )}
+                          {detected.capabilities.hasTotems && (
+                            <>
+                              <span>·</span>
+                              <span className="text-amber-300 font-semibold">Soporta Pokémon Dominantes</span>
+                            </>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-violet-300 pt-1">Toca aquí para cambiar de ROM</div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col items-center gap-2">
+                        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-violet-500/15 text-violet-300">
+                          <Upload className="h-6 w-6" />
+                        </div>
+                        <div className="text-sm sm:text-base font-bold text-slate-100">
+                          Toca o arrastra tu ROM (.gb, .gbc, .gba, .nds, .3ds, .cia, .cxi)
+                        </div>
+                        <div className="text-xs text-slate-400 max-w-lg leading-relaxed">
+                          Soporta <strong>Rojo/Azul/Amarillo, Oro/Plata/Cristal, Rubí/Zafiro/Esmeralda/Rojo Fuego</strong>,{' '}
+                          <strong>Diamante/Perla/Platino/HeartGold/SoulSilver/Negro/Blanco 1 y 2</strong>, y{' '}
+                          <strong>3DS (X/Y, Rubí Omega/Zafiro Alfa, Sol/Luna, Ultrasol/Ultraluna)</strong>.
+                        </div>
+                      </div>
+                    )}
+                  </label>
+
+                  {detected?.capabilities.is3ds && (
+                    <ToggleRow
+                      label="Exportar 3DS en formato LayeredFS (.zip rápido)"
+                      hint="Recomendado para Rubí Omega / Ultrasol: en vez de reconstruir un archivo de 3 GB, exporta en segundos la carpeta LayeredFS en .zip lista para Citra / Azahar / Luma3DS."
+                      checked={settings.output3dsLayeredFs}
+                      onChange={(v) => updateSetting('output3dsLayeredFs', v)}
+                      tag="3DS"
+                    />
+                  )}
+                </>
+              ) : (
+                <div className="space-y-3 rounded-xl border border-sky-500/30 bg-slate-950/70 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-extrabold text-sky-200 flex items-center gap-1.5">
+                        <Gamepad2 className="h-4 w-4 text-rose-400" />
+                        Pokémon Espada / Escudo (Nintendo Switch v1.3.2 · RomFS + ExLaunch)
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Se lee directo desde tu PC (sin subir 10 GB) y genera un Mod Pack compacto (.zip ~2 MB) con{' '}
+                        <strong className="text-emerald-300">caminantes originales + pelea random</strong>, Guía Anti-Spoiler y soporte Multijugador.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!isSwitchEngineReady || switchDiscoverBusy}
+                      onClick={handleDiscoverSwitchDumps}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 px-3 py-1.5 text-xs font-bold text-sky-200 disabled:opacity-50"
+                    >
+                      <FolderSearch className="h-3.5 w-3.5" />
+                      {switchDiscoverBusy ? 'Buscando...' : 'Buscar Dumps en PC'}
+                    </button>
+                  </div>
+
+                  {!isSwitchEngineReady && (
+                    <InfoCallout>
+                      Para randomizar Switch Gen 8 abre la app desde el servidor PC (<code className="font-mono">Iniciar_PokeRandomizer.bat</code>) y asegúrate de haber ejecutado <code className="font-mono">setup.ps1</code>.
+                    </InfoCallout>
+                  )}
+
+                  {switchDumps.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                        Dumps detectados en tu PC (clic para seleccionar):
+                      </div>
+                      <div className="grid grid-cols-1 gap-2">
+                        {switchDumps.map((d) => {
+                          const active = selectedSwitchDump?.id === d.id;
+                          return (
+                            <button
+                              key={d.id}
+                              type="button"
+                              onClick={() => selectSwitchDump(d)}
+                              className={`rounded-xl border p-3 text-left transition-all flex flex-wrap items-center justify-between gap-2 ${
+                                active
+                                  ? 'border-emerald-400 bg-emerald-500/15 shadow-lg shadow-emerald-500/10'
+                                  : 'border-slate-800 bg-slate-900/70 hover:border-sky-400/50'
+                              }`}
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-sm font-extrabold text-white">{d.gameName}</span>
+                                  <span className="rounded-full bg-slate-950 border border-slate-700 px-2 py-0.5 text-[10px] font-mono text-sky-300">
+                                    {d.titleId}
+                                  </span>
+                                  {d.isV132 && (
+                                    <span className="rounded-full bg-emerald-500/20 border border-emerald-500/40 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                                      v1.3.2 ExLaunch OK
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] font-mono text-slate-400 truncate">{d.rootPath}</div>
+                              </div>
+                              {active && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500 px-2.5 py-1 text-[11px] font-extrabold text-slate-950">
+                                  <Check className="h-3.5 w-3.5" /> Activo
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Manual folder path input */}
+                  <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                    <input
+                      type="text"
+                      value={switchPathInput}
+                      onChange={(e) => setSwitchPathInput(e.target.value)}
+                      placeholder="Ruta de tu carpeta dump (ej: D:\...\01008db008c2c000)"
+                      className="flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-mono text-slate-100 outline-none focus:border-sky-400"
+                    />
+                    <button
+                      type="button"
+                      disabled={!isSwitchEngineReady || switchDiscoverBusy || !switchPathInput.trim()}
+                      onClick={handleInspectSwitchPath}
+                      className="rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 px-4 py-2 text-xs font-extrabold text-slate-950"
+                    >
+                      Validar Carpeta
+                    </button>
+                  </div>
+                </div>
               )}
 
               {romError && (
@@ -1035,13 +1388,69 @@ export default function App() {
               {/* 2. WILD ENCOUNTERS */}
               <SectionCard
                 icon={<Trees className="h-4 w-4" />}
-                title="Pokémon Salvajes (Rutas, Cuevas, Surf y Cañas)"
-                subtitle="Progresivos por fuerza, Atrápalos a Todos y escalado de 1 en 1"
-                badge={settings.wildMode === 'unchanged' ? 'Original' : 'Activo'}
+                title="Pokémon Salvajes (Rutas, Cuevas, Surf, Hierba y Caminantes)"
+                subtitle="Progresivos por fuerza, Atrápalos a Todos y caminantes ocultos en Switch"
+                badge={settings.wildMode === 'unchanged' && (!isSwitchSelected || settings.swshOverworldMode === 'unchanged') ? 'Original' : 'Activo'}
                 defaultOpen={true}
               >
+                {(isSwitchSelected || platformMode === 'switch') && (
+                  <div className="rounded-xl border border-sky-500/35 bg-sky-500/10 p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-sky-200">
+                        Switch Gen 8 · Pokémon Caminantes en el Mapa (Overworld vs Combate)
+                      </span>
+                      <span className="rounded-full bg-emerald-500/20 border border-emerald-500/40 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                        ExLaunch v1.3.2
+                      </span>
+                    </div>
+                    <SegmentedSelect
+                      label="¿Cómo quieres que funcionen los Pokémon que caminan en Ruta 1 / Área Silvestre?"
+                      hint={SWSH_OVERWORLD_LABELS[settings.swshOverworldMode]?.detail}
+                      value={settings.swshOverworldMode}
+                      onChange={(v) => updateSetting('swshOverworldMode', v)}
+                      options={[
+                        {
+                          value: 'hidden_zone',
+                          label: 'Caminantes Originales · Pelea Random (Zona)',
+                          desc: 'Recomendado: ves a Wooloo en Ruta 1, pero al tocarlo peleas contra un Pokémon random fijo por zona.',
+                        },
+                        {
+                          value: 'hidden_random',
+                          label: 'Caminantes Originales · Pelea 100% Random',
+                          desc: 'Ves los modelos originales caminando y cada pelea tira un Pokémon totalmente al azar.',
+                        },
+                        {
+                          value: 'hidden_global',
+                          label: 'Caminantes Originales · Pelea 1:1 Global',
+                          desc: 'Ves los originales caminando y cada especie siempre sale como la misma especie random.',
+                        },
+                        {
+                          value: 'discovery',
+                          label: 'Modo Descubrimiento (Se revela al pelear)',
+                          desc: 'Se ven originales hasta tu primera pelea en la zona; después camina el Pokémon random revelado.',
+                        },
+                        {
+                          value: 'visible_zone',
+                          label: 'Caminantes y Pelea Random (Zona)',
+                          desc: 'El modelo 3D que camina en el mapa también cambia al Pokémon random.',
+                        },
+                        {
+                          value: 'visible_random',
+                          label: 'Caminantes y Pelea 100% Random',
+                          desc: 'Tanto el modelo visible como la pelea cambian al azar en cada aparición.',
+                        },
+                        {
+                          value: 'unchanged',
+                          label: 'Sin Cambios (Vanilla)',
+                          desc: 'Caminantes y peleas originales del juego.',
+                        },
+                      ]}
+                    />
+                  </div>
+                )}
+
                 <SegmentedSelect
-                  label="Modo de distribución salvaje"
+                  label={isSwitchSelected ? 'Encuentros ocultos en hierba (!)' : 'Modo de distribución salvaje'}
                   value={settings.wildMode}
                   onChange={(v) => updateSetting('wildMode', v)}
                   options={[
@@ -1696,9 +2105,19 @@ export default function App() {
                 <div className="border-t border-slate-800 pt-3 space-y-2.5">
                   <SegmentedSelect
                     label="Intercambios con NPCs dentro del juego"
+                    hint={
+                      settings.inGameTradesMode === 'wonder_trade'
+                        ? 'En Nintendo Switch (Espada/Escudo) limpia el requisito de especie, forma, género y naturaleza en field_trade.bin para que el NPC acepte CUALQUIER Pokémon y te entregue uno random. En Gen 1–7 aplica "Solo el Pokémon Recibido" porque los scripts clásicos exigen una especie fija.'
+                        : undefined
+                    }
                     value={settings.inGameTradesMode}
                     onChange={(v) => updateSetting('inGameTradesMode', v)}
                     options={[
+                      {
+                        value: 'wonder_trade',
+                        label: 'Intercambio Prodigioso (Das Cualquiera · Switch)',
+                        desc: 'El NPC acepta cualquier Pokémon que quieras dar y te entrega un Pokémon aleatorio',
+                      },
                       { value: 'randomize_both', label: 'Randomizar Pedido y Recibido', desc: 'Cambia tanto el Pokémon que te piden como el que te entregan' },
                       { value: 'randomize_given', label: 'Solo el Pokémon Recibido', desc: 'Piden el original, te entregan uno aleatorio' },
                       { value: 'unchanged', label: 'Sin Cambios' },
@@ -1745,14 +2164,100 @@ export default function App() {
                 )}
               </SectionCard>
 
-              {/* 8. MISC TWEAKS & QoL (UPR-FVX COMPLETE SUITE) */}
+              {/* 8. MISC TWEAKS & QoL (UPR-FVX + SWITCH EXLAUNCH SUITE) */}
               <SectionCard
                 icon={<SlidersHorizontal className="h-4 w-4" />}
                 title="Misceláneos y Calidad de Vida (QoL)"
-                subtitle="MTs infinitas, MOs olvidables, textos instantáneos, tutorial de captura, Sin EVs..."
+                subtitle={
+                  isSwitchSelected
+                    ? 'ExLaunch Switch (Área Silvestre sin tope, Shinies visibles, Bici Rotom, Repartir Exp, Ryujinx)'
+                    : 'MTs infinitas, MOs olvidables, textos instantáneos, tutorial de captura, Sin EVs...'
+                }
                 badge="Recomendado"
                 defaultOpen={true}
               >
+                {(isSwitchSelected || platformMode === 'switch') && (
+                  <div className="rounded-xl border border-rose-500/30 bg-rose-500/5 p-3.5 space-y-3 mb-2">
+                    <div className="text-xs font-extrabold text-rose-200 flex items-center gap-1.5">
+                      <Gamepad2 className="h-4 w-4 text-rose-400" />
+                      Ajustes Exclusivos Nintendo Switch (Espada / Escudo v1.3.2 · ExLaunch)
+                    </div>
+                    <SegmentedSelect
+                      label="Emulador / Consola Destino (compilación de subsdk9 / main.npdm)"
+                      value={settings.swshEmulatorTarget}
+                      onChange={(v) => updateSetting('swshEmulatorTarget', v)}
+                      options={[
+                        { value: 'ryujinx', label: 'Ryujinx (PC · Recomendado)', desc: 'Usa subsdk9 y main.npdm optimizados para Ryujinx.' },
+                        { value: 'eden_yuzu_switch', label: 'Eden / Yuzu / Switch (Atmosphère)', desc: 'Usa compilación estable compatible con Switch real y forks Yuzu.' },
+                      ]}
+                    />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <ToggleRow
+                        label="Quitar bloqueo de nivel en Área Silvestre"
+                        hint="Te permite capturar Pokémon de cualquier nivel en el Área Silvestre sin necesitar medallas."
+                        checked={settings.swshUncapWildAreaLevel}
+                        onChange={(v) => updateSetting('swshUncapWildAreaLevel', v)}
+                        tag="Switch"
+                      />
+                      <ToggleRow
+                        label="Shinies visibles en el mapa (Overworld Shiny)"
+                        hint="Los Pokémon variocolor brillan y muestran sus colores reales caminando en el mapa."
+                        checked={settings.swshOverworldShiny}
+                        onChange={(v) => updateSetting('swshOverworldShiny', v)}
+                        tag="Switch"
+                      />
+                      <ToggleRow
+                        label="Bici Rotom desbloqueada desde el inicio"
+                        hint="Agiliza recorridos en rutas y Área Silvestre desde el minuto 1."
+                        checked={settings.swshEarlyBike}
+                        onChange={(v) => updateSetting('swshEarlyBike', v)}
+                        tag="Switch"
+                      />
+                      <ToggleRow
+                        label="Desactivar Repartir Exp automático"
+                        hint="Solo el Pokémon que combate gana EXP (modo clásico / Hardcore Locke)."
+                        checked={settings.swshDisableExpShare}
+                        onChange={(v) => updateSetting('swshDisableExpShare', v)}
+                        tag="Hardcore"
+                      />
+                      <ToggleRow
+                        label="Level Cap nativo bloqueando EXP en juego"
+                        hint="ExLaunch detiene la ganancia de experiencia al alcanzar el nivel del próximo Líder de Gimnasio."
+                        checked={settings.swshInGameLevelCap}
+                        onChange={(v) => updateSetting('swshInGameLevelCap', v)}
+                        tag="Hardcore"
+                      />
+                      <ToggleRow
+                        label="Permitir Dinamax en más entrenadores"
+                        checked={settings.swshAllowDynamaxAll}
+                        onChange={(v) => updateSetting('swshAllowDynamaxAll', v)}
+                        tag="Switch"
+                      />
+                      <ToggleRow
+                        label="Randomizar objetos ocultos del suelo (destellos)"
+                        checked={settings.swshRandomizeHiddenItems}
+                        onChange={(v) => updateSetting('swshRandomizeHiddenItems', v)}
+                        tag="Switch"
+                      />
+                      <ToggleRow
+                        label="Randomizar Discos Técnicos (TRs)"
+                        checked={settings.swshRandomizeTRs}
+                        onChange={(v) => updateSetting('swshRandomizeTRs', v)}
+                        tag="Switch"
+                      />
+                      {serverStatus?.ryujinxAvailable && (
+                        <ToggleRow
+                          label="Instalar automáticamente en Ryujinx al terminar"
+                          hint="Además de darte el .zip, copia el mod y config.toml directo en %APPDATA%\\Ryujinx."
+                          checked={settings.swshAutoInstallRyujinx}
+                          onChange={(v) => updateSetting('swshAutoInstallRyujinx', v)}
+                          tag="1-Clic"
+                        />
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <ToggleRow
                     label="Textos Instantáneos (Fastest Text)"
@@ -1918,6 +2423,26 @@ export default function App() {
                   </div>
                 )}
 
+                {output.ryujinxInstalledPath && (
+                  <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2.5 text-xs text-emerald-100">
+                    <strong>✓ Instalado automáticamente en Ryujinx:</strong>{' '}
+                    <span className="font-mono break-all">{output.ryujinxInstalledPath}</span> (con{' '}
+                    <span className="font-mono">sdcard/config/swsh-mods-exl/config.toml</span>). ¡Ya puedes abrir el juego!
+                  </div>
+                )}
+
+                {output.isSwitchMod && !output.ryujinxInstalledPath && (
+                  <div className="rounded-xl border border-sky-500/35 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-100 space-y-1">
+                    <div className="font-bold">Cómo instalar este Mod Pack en Ryujinx (2 pasos):</div>
+                    <div>
+                      1) Descomprime el <code className="font-mono">.zip</code> y copia la carpeta del mod (con <code className="font-mono">romfs</code> y <code className="font-mono">exefs</code>) dentro de <strong>Clic derecho en el juego → Abrir directorio de mods</strong>.
+                    </div>
+                    <div>
+                      2) Copia <code className="font-mono">sdcard/config/swsh-mods-exl/config.toml</code> en <code className="font-mono">%APPDATA%\Ryujinx\sdcard\config\swsh-mods-exl\</code> (activa los caminantes originales con combate random).
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <button
                     type="button"
@@ -1930,7 +2455,9 @@ export default function App() {
                     className="flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-3 text-sm font-extrabold text-slate-950 shadow-lg transition-colors"
                   >
                     <Download className="h-4 w-4" />
-                    Descargar ROM ({(output.sizeBytes / 1024 / 1024).toFixed(1)} MB)
+                    {output.isSwitchMod
+                      ? `Descargar Mod Pack Switch (${(output.sizeBytes / 1024 / 1024).toFixed(1)} MB)`
+                      : `Descargar ROM (${(output.sizeBytes / 1024 / 1024).toFixed(1)} MB)`}
                   </button>
                   <div className="flex flex-wrap gap-2">
                     <button
@@ -2006,11 +2533,15 @@ export default function App() {
               <>
                 <div className="hidden sm:block min-w-0 flex-1">
                   <div className="text-xs font-bold text-slate-200 truncate">
-                    {detected ? detected.gameName : 'Carga cualquier ROM Pokémon (Gen 1–7) arriba'}
+                    {detected ? detected.gameName : 'Carga una ROM (Gen 1–7) o selecciona un Dump Switch (Gen 8)'}
                   </div>
                   <div className="text-[11px] text-slate-400 truncate">
                     Seed: <span className="font-mono text-violet-300">{settings.seed}</span> ·{' '}
-                    {isServerUniversal ? 'Motor UPR-FVX Gen 1–7' : 'Modo Offline DS'}
+                    {isSwitchSelected
+                      ? 'Motor Switch Gen 8 + ExLaunch v1.3.2'
+                      : isServerUniversal
+                        ? 'Motor UPR-FVX Gen 1–7'
+                        : 'Modo Offline DS'}
                   </div>
                 </div>
                 <button
@@ -2022,10 +2553,15 @@ export default function App() {
                   <Dices className="h-4 w-4" />
                   <span>
                     {!canRunNow
-                      ? 'Selecciona una ROM compatible arriba'
-                      : isServerUniversal && (Boolean(activeRoom) || sessionMode !== 'solo')
+                      ? platformMode === 'switch'
+                        ? 'Selecciona un Dump Switch arriba'
+                        : 'Selecciona una ROM compatible arriba'
+                      : (isSwitchSelected ? isSwitchEngineReady : isServerUniversal) &&
+                          (Boolean(activeRoom) || sessionMode !== 'solo')
                         ? `Generar Packs para Toda la Sala (${activeRoom ? activeRoom.run.players.length : playerCount}P)`
-                        : 'Randomizar ROM Ahora'}
+                        : isSwitchSelected
+                          ? 'Randomizar Switch (Mod Pack .zip)'
+                          : 'Randomizar ROM Ahora'}
                   </span>
                 </button>
               </>

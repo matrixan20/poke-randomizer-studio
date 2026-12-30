@@ -104,4 +104,23 @@ export const LOCKE_GAME_PRESETS: readonly LockeGamePreset[] = [
       'Cañón de Poni', 'Monte Lanakila',
     ],
   },
+  {
+    id: 'swsh',
+    name: 'Espada / Escudo (Switch · Galar)',
+    gen: 8,
+    routes: [
+      'Inicial (Pueblo Yarda)', 'Bosque Oniria', 'Ruta 1', 'Ruta 2',
+      'Área Silvestre · Pradera Radiante', 'Área Silvestre · Arboleda Claroscuro',
+      'Área Silvestre · Colina del Héroe', 'Área Silvestre · Lago Axew (Oeste)',
+      'Área Silvestre · Lago Axew (Este)', 'Área Silvestre · Ojo de Axew',
+      'Área Silvestre · Ribera de Pistón', 'Área Silvestre · Valle Entrepuentes',
+      'Área Silvestre · Prado Reverberación', 'Área Silvestre · Silla del Gigante',
+      'Área Silvestre · Lago Milotic (Sur)', 'Área Silvestre · Lago Milotic (Norte)',
+      'Ruta 3', 'Mina de Galar', 'Ruta 4', 'Ruta 5', 'Mina de Galar Nº 2',
+      'Afueras de Pistón', 'Área Silvestre · Gorro del Gigante',
+      'Área Silvestre · Cuenca Polvorienta', 'Área Silvestre · Espejo del Gigante',
+      'Área Silvestre · Cornisa de Artejo', 'Área Silvestre · Lago del Enfado',
+      'Ruta 6', 'Bosque Lumirinto', 'Ruta 7', 'Ruta 8', 'Ruta 9', 'Ruta 10',
+    ],
+  },
 ];

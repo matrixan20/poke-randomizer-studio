@@ -112,7 +112,7 @@ export interface UniversalSettings {
   staticsMode: 'unchanged' | 'swap_matching' | 'similar_strength' | 'completely_random';
   staticsSwapMegas: boolean;
   staticsLevelModifierPct: number; // -50..+100 step 1
-  inGameTradesMode: 'unchanged' | 'randomize_given' | 'randomize_both';
+  inGameTradesMode: 'unchanged' | 'wonder_trade' | 'randomize_given' | 'randomize_both';
   tradesRandomItems: boolean;
   tradesRandomIVs: boolean;
   totemsMode: 'unchanged' | 'random' | 'similar_strength';
@@ -140,6 +140,26 @@ export interface UniversalSettings {
   palettesFollowTypes: boolean;
   palettesFollowEvos: boolean;
   output3dsLayeredFs: boolean;
+
+  // 10. Nintendo Switch Gen 8 (Pokémon Espada / Escudo v1.3.2 + ExLaunch)
+  swshOverworldMode:
+    | 'hidden_zone'
+    | 'hidden_random'
+    | 'hidden_global'
+    | 'discovery'
+    | 'visible_zone'
+    | 'visible_random'
+    | 'unchanged';
+  swshEmulatorTarget: 'ryujinx' | 'eden_yuzu_switch';
+  swshUncapWildAreaLevel: boolean;
+  swshOverworldShiny: boolean;
+  swshEarlyBike: boolean;
+  swshDisableExpShare: boolean;
+  swshInGameLevelCap: boolean;
+  swshAllowDynamaxAll: boolean;
+  swshRandomizeHiddenItems: boolean;
+  swshRandomizeTRs: boolean;
+  swshAutoInstallRyujinx: boolean;
 }
 
 export const DEFAULT_UNIVERSAL_SETTINGS: UniversalSettings = {
@@ -271,6 +291,18 @@ export const DEFAULT_UNIVERSAL_SETTINGS: UniversalSettings = {
   palettesFollowTypes: false,
   palettesFollowEvos: true,
   output3dsLayeredFs: true,
+
+  swshOverworldMode: 'hidden_zone', // Caminantes originales (ej. Wooloo en Ruta 1), pelea random por zona
+  swshEmulatorTarget: 'ryujinx',
+  swshUncapWildAreaLevel: true,
+  swshOverworldShiny: true,
+  swshEarlyBike: false,
+  swshDisableExpShare: false,
+  swshInGameLevelCap: false,
+  swshAllowDynamaxAll: false,
+  swshRandomizeHiddenItems: true,
+  swshRandomizeTRs: true,
+  swshAutoInstallRyujinx: false,
 };
 
 export interface PresetDef {

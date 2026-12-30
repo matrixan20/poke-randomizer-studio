@@ -18,7 +18,7 @@ foreach ($lnkPath in $targets) {
     $sc.TargetPath = "$env:SystemRoot\System32\wscript.exe"
     $sc.Arguments = "//B `"$vbsPath`""
     $sc.WorkingDirectory = $root
-    $sc.Description = 'PokeRandomizer Studio — Servidor Multijugador & Randomizer Universal (Gen 1-7)'
+    $sc.Description = 'PokeRandomizer Studio v2.6 — Servidor Multijugador & Randomizer Universal (Gen 1-8 + Switch)'
     if (Test-Path $iconPath) {
       $sc.IconLocation = "$iconPath,0"
     }

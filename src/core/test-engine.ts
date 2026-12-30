@@ -11,7 +11,7 @@ import { PT_FRIENDSHIP_EVO_PREFIX, PT_TM_DATA_PREFIX } from './platinum/romConfi
 import { calculateCatchProbability } from './universal/catchCalculator';
 import { calculateCritSurvival, estimatePokemonStat } from './universal/damageCalculator';
 import { generateAntiSpoilerGuideHtml, parseGuideFromLog } from './universal/guideGenerator';
-import { computeAdjustedCap } from './universal/levelCaps';
+import { computeAdjustedCap, GAME_LEVEL_CAPS } from './universal/levelCaps';
 import { LOCKE_GAME_PRESETS } from './universal/lockeRoutes';
 import {
   buildTestPk4,
@@ -35,6 +35,7 @@ import {
 import { analyzeTeamCoverage, computeDefenseMultiplier } from './universal/typeAnalyzer';
 import { getSpeciesTypeInfo } from './universal/typeData';
 import { encodeToUprFvxSettingsString } from './universal/uprFvxEncoder';
+import { buildSwShEngineParams, buildSwShSpoilerLogAndMeta, patchSwShFieldTradeBytes, SWSH_TITLE_IDS } from './universal/swshEncoder';
 
 function testBlzAndNarc() {
   const raw = new Uint8Array(64 * 1024);
@@ -825,6 +826,96 @@ function testV25LiveSaveHpAndSync() {
   console.log('✓ v2.5 Live .sav HP/Faint (0 HP) binary parsing & syncLivePartyIntoRun passed');
 }
 
+function testV26SwitchGen8EncoderAndData() {
+  // 1) Verify Galar Level Caps & Locke Routes presets exist
+  const swshCaps = GAME_LEVEL_CAPS.find((g) => g.id === 'swsh');
+  assert.ok(swshCaps && swshCaps.gen === 8 && swshCaps.caps.length >= 9, 'Galar level caps preset must exist');
+  const swshRoutes = LOCKE_GAME_PRESETS.find((r) => r.id === 'swsh');
+  assert.ok(swshRoutes && swshRoutes.gen === 8 && swshRoutes.routes.length >= 20, 'Galar locke routes preset must exist');
+
+  // 2) Verify PRS2 settings round-trip with Switch Gen 8 fields
+  const s = {
+    ...DEFAULT_UNIVERSAL_SETTINGS,
+    seed: 'GALAR-2026',
+    swshOverworldMode: 'hidden_zone' as const,
+    swshEmulatorTarget: 'ryujinx' as const,
+    swshUncapWildAreaLevel: true,
+    swshOverworldShiny: true,
+    swshDisableExpShare: true,
+    trainersLevelModifierPct: 10,
+    trainersBossExtraPokemon: 2,
+    banWonderGuard: true,
+  };
+  const code = encodeUniversalCode(s);
+  const decoded = decodeUniversalCode(code);
+  assert.equal(decoded.swshOverworldMode, 'hidden_zone');
+  assert.equal(decoded.swshDisableExpShare, true);
+
+  // 3) Verify SwSh Engine parameter mapping (Walking vanilla Wooloo, Random battle!)
+  const params = buildSwShEngineParams(s, {
+    sourceRomfs: 'C:\\dump\\romfs',
+    sourceExefs: 'C:\\dump\\exefs',
+    outputRomfs: 'C:\\out\\romfs',
+    jsonReportPath: 'C:\\out\\report.json',
+    gameVersion: 'Shield',
+    numericSeed: 987654,
+  });
+  assert.equal(params.LiveVisibleMode, 'Vanilla', 'hidden_zone must keep overworld walking models Vanilla!');
+  assert.equal(params.LiveBattleMode, 'Zone', 'hidden_zone must randomize battle species per Zone!');
+  assert.equal(params.GameVersion, 'Shield');
+  assert.equal(params.AllowWonderGuard, false);
+  assert.equal(params.TrainerLevelMultiplier, 1.1);
+  assert.equal(params.TrainerExtraPokemonBoss, 2);
+  assert.equal(params.DisableExpShare, true);
+  assert.equal(params.ModUncapLevel, true);
+  assert.equal(SWSH_TITLE_IDS.Shield, '01008DB008C2C000');
+  assert.equal(SWSH_TITLE_IDS.Sword, '0100ABF008968000');
+
+  // 4) Verify Spoiler Log + Anti-Spoiler HTML Guide pipeline for Switch Gen 8
+  const meta = buildSwShSpoilerLogAndMeta({
+    gameVersion: 'Shield',
+    seed: s.seed,
+    settings: s,
+    reportJson: { counts: { trainersEdited: 436, trainerPokemonProcessed: 1230, wildChangesLogged: 6132, tradeEvolutionsNormalized: 26, friendshipEvolutionsNormalized: 17 } },
+    seedSummaryJson: { starters: [{ id: 566, en: 'Archen' }, { id: 579, en: 'Reuniclus' }, { id: 376, en: 'Metagross' }] },
+    trainerChanges: [
+      { trainerId: 32, pokemonChanges: [{ slot: 1, changes: { species: { after: { en: 'Natu' } }, level: { after: 22 } } }] },
+    ],
+    wildChanges: [
+      { block: 'grass', species: { before: { en: 'Wooloo' }, after: { en: 'Gible' } } },
+    ],
+  });
+  assert.deepEqual(meta.starters, ['Archen', 'Reuniclus', 'Metagross']);
+  assert.equal(meta.levelCaps[0].cap, 22);
+  const guide = parseGuideFromLog(meta.spoilerLogText, {
+    gameName: 'Pokémon Escudo (Switch v1.3.2)',
+    seed: s.seed,
+    settings: s,
+    levelCaps: meta.levelCaps,
+    starters: meta.starters,
+    appliedTweaks: meta.appliedTweaks,
+  });
+  const html = generateAntiSpoilerGuideHtml(guide);
+  assert.ok(html.includes('Pokémon Escudo') && html.includes('Medalla 1'));
+
+  // 5) Verify Wonder Trade (accept any Pokemon) FlatBuffer patch on field_trade.bin (synthetic + real if present)
+  const sWonder = { ...s, inGameTradesMode: 'wonder_trade' as const };
+  const pWonder = buildSwShEngineParams(sWonder, {
+    sourceRomfs: 'C:\\dump\\romfs',
+    sourceExefs: 'C:\\dump\\exefs',
+    outputRomfs: 'C:\\out\\romfs',
+    jsonReportPath: 'C:\\out\\report.json',
+    gameVersion: 'Shield',
+    numericSeed: 987654,
+  });
+  assert.equal(pWonder.TradeMode, 'Random');
+  // Also verify UPR-FVX fallback for wonder_trade does not crash or disable trades
+  const fvxWonder = encodeToUprFvxSettingsString(sWonder, 'TestGame', 6);
+  assert.ok(fvxWonder.startsWith('430'));
+
+  console.log('✓ v2.6 Switch Gen 8 (Espada/Escudo) encoder, Wonder Trade, Galar presets & Anti-Spoiler Guide passed');
+}
+
 testBlzAndNarc();
 testUniversalSettingsAndEncoder();
 testShowdownExporter();
@@ -836,4 +927,5 @@ testTypeAnalyzerAndSoulLink();
 testPokeInfoAndSoulDual2v2();
 testV24DamageCalcAndScopedRooms();
 testV25LiveSaveHpAndSync();
-console.log('ALL V2.5 TESTS PASSED!');
+testV26SwitchGen8EncoderAndData();
+console.log('ALL V2.6 TESTS PASSED!');

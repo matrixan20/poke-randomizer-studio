@@ -1,10 +1,11 @@
-// Pokémon Save File (.sav / .dsv / main) Binary Parser for Gen 3–7 -> Pokémon Showdown
+// Pokémon Save File (.sav / .dsv / main) Binary Parser for Gen 3–8 -> Pokémon Showdown
 // Supports:
 //   - Gen 3 (GBA 128 KB): Ruby, Sapphire, Emerald, FireRed, LeafGreen
 //   - Gen 4 (NDS 512 KB .sav / .dsv): Diamond, Pearl, Platinum, Renegade Platinum, HeartGold, SoulSilver, Sacred Gold
 //   - Gen 5 (NDS 512 KB .sav / .dsv): Black, White, Black 2, White 2, Boundless Black 2
 //   - Gen 6 (3DS main): X, Y, Omega Ruby, Alpha Sapphire
 //   - Gen 7 (3DS main): Sun, Moon, Ultra Sun, Ultra Moon
+//   - Gen 8 (Switch main · SwishCrypto SCBlock): Pokémon Sword & Shield (base / IoA / CT)
 
 import {
   gen3SpeciesToNational,
@@ -590,8 +591,247 @@ function tryParseGen67(bytes: Uint8Array): ParsedSaveResult | null {
   };
 }
 
+// =========================================================================
+// GEN 8 (Nintendo Switch — Pokémon Sword & Shield SwishCrypto SCBlock + PK8)
+// =========================================================================
+const SWISH_STATIC_XORPAD: readonly number[] = [
+  0xa0, 0x92, 0xd1, 0x06, 0x07, 0xdb, 0x32, 0xa1, 0xae, 0x01, 0xf5, 0xc5, 0x1e, 0x84, 0x4f, 0xe3,
+  0x53, 0xca, 0x37, 0xf4, 0xa7, 0xb0, 0x4d, 0xa0, 0x18, 0xb7, 0xc2, 0x97, 0xda, 0x5f, 0x53, 0x2b,
+  0x75, 0xfa, 0x48, 0x16, 0xf8, 0xd4, 0x8a, 0x6f, 0x61, 0x05, 0xf4, 0xe2, 0xfd, 0x04, 0xb5, 0xa3,
+  0x0f, 0xfc, 0x44, 0x92, 0xcb, 0x32, 0xe6, 0x1b, 0xb9, 0xb1, 0x2e, 0x01, 0xb0, 0x56, 0x53, 0x36,
+  0xd2, 0xd1, 0x50, 0x3d, 0xde, 0x5b, 0x2e, 0x0e, 0x52, 0xfd, 0xdf, 0x2f, 0x7b, 0xca, 0x63, 0x50,
+  0xa4, 0x67, 0x5d, 0x23, 0x17, 0xc0, 0x52, 0xe1, 0xa6, 0x30, 0x7c, 0x2b, 0xb6, 0x70, 0x36, 0x5b,
+  0x2a, 0x27, 0x69, 0x33, 0xf5, 0x63, 0x7b, 0x36, 0x3f, 0x26, 0x9b, 0xa3, 0xed, 0x7a, 0x53, 0x00,
+  0xa4, 0x48, 0xb3, 0x50, 0x9e, 0x14, 0xa0, 0x52, 0xde, 0x7e, 0x10, 0x2b, 0x1b, 0x77, 0x6e,
+]; // length 0x7F (127)
+
+function popcount32(x: number): number {
+  let v = x >>> 0;
+  v = v - ((v >>> 1) & 0x55555555);
+  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+  return (Math.imul((v + (v >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24) & 0xff;
+}
+
+class SCXorShift32 {
+  private state: number;
+  private counter = 0;
+
+  constructor(seed: number) {
+    let st = seed >>> 0;
+    const pc = popcount32(st);
+    for (let i = 0; i < pc; i++) {
+      st = SCXorShift32.advance(st);
+    }
+    this.state = st;
+  }
+
+  private static advance(s: number): number {
+    let st = s >>> 0;
+    st = (st ^ ((st << 2) >>> 0)) >>> 0;
+    st = (st ^ (st >>> 15)) >>> 0;
+    st = (st ^ ((st << 13) >>> 0)) >>> 0;
+    return st;
+  }
+
+  next(): number {
+    const c = this.counter;
+    const result = (this.state >>> (c << 3)) & 0xff;
+    if (c === 3) {
+      this.state = SCXorShift32.advance(this.state);
+      this.counter = 0;
+    } else {
+      this.counter = c + 1;
+    }
+    return result;
+  }
+
+  next32(): number {
+    return (this.next() | (this.next() << 8) | (this.next() << 16) | (this.next() << 24)) >>> 0;
+  }
+}
+
+function scTypeSize(typeCode: number): number {
+  switch (typeCode) {
+    case 3: // Bool3
+    case 8: // Byte
+    case 12: // SByte
+      return 1;
+    case 9: // UInt16
+    case 13: // Int16
+      return 2;
+    case 10: // UInt32
+    case 14: // Int32
+    case 16: // Single
+      return 4;
+    case 11: // UInt64
+    case 15: // Int64
+    case 17: // Double
+      return 8;
+    default:
+      return -1;
+  }
+}
+
+function decodePk8(rawSlot: Uint8Array): ParsedSaveMon | null {
+  if (rawSlot.length < 0x158) return null;
+  const buf = rawSlot.slice(0, 0x158);
+  const ec = u32(buf, 0x00);
+  const checksum = u16(buf, 0x06);
+  if (ec === 0 && checksum === 0) return null;
+
+  const sv = ((ec >>> 13) & 31) % 24;
+  cryptWords(buf, 0x08, 0x148, ec);
+  unshuffleBlocks(buf, 0x08, 0x50, sv);
+  cryptWords(buf, 0x148, 0x158, ec);
+
+  let calc = 0;
+  for (let i = 0x08; i < 0x148; i += 2) calc = (calc + u16(buf, i)) & 0xffff;
+  if (calc !== checksum) return null;
+
+  const speciesId = u16(buf, 0x08);
+  if (speciesId === 0 || speciesId > 1025) return null;
+
+  const itemId = u16(buf, 0x0a);
+  const tid = u16(buf, 0x0c);
+  const sid = u16(buf, 0x0e);
+  const abilityId = u16(buf, 0x14);
+  const pid = u32(buf, 0x1c);
+  const baseNature = buf[0x20];
+  const statNature = buf[0x21];
+  const natureIdx = statNature < 25 ? statNature : baseNature;
+
+  const evs = {
+    hp: buf[0x26],
+    atk: buf[0x27],
+    def: buf[0x28],
+    spe: buf[0x29],
+    spa: buf[0x2a],
+    spd: buf[0x2b],
+  };
+
+  const nickname = decodeUtf16Nickname(buf, 0x58, 12);
+  const moveIds = [u16(buf, 0x72), u16(buf, 0x74), u16(buf, 0x76), u16(buf, 0x78)];
+  const curHp = u16(buf, 0x8a);
+  const ivs = unpackIvs(u32(buf, 0x8c));
+  if (ivs.isEgg) return null;
+
+  const level = buf[0x148];
+  const maxHp = u16(buf, 0x14a);
+  if (level < 1 || level > 100) return null;
+
+  return makeMon({
+    speciesId,
+    nickname: ivs.isNicknamed ? nickname : '',
+    itemId,
+    abilityId,
+    level,
+    natureIdx,
+    shiny: isShiny(pid, tid, sid, 16),
+    evs,
+    ivs,
+    moveIds,
+    gen: 8,
+    curHp,
+    maxHp,
+  });
+}
+
+function tryParseGen8SwSh(bytes: Uint8Array): ParsedSaveResult | null {
+  // SwSh saves are ~1.48 MB - 1.7 MB (base 0x1716B3, IoA 0x180B19, CT 0x18764A = 1,603,146 bytes)
+  if (bytes.length < 0x100000 || bytes.length > 0x240000) return null;
+
+  const dataLen = bytes.length - 0x20; // trailing 32-byte SHA-256 hash
+  const dec = new Uint8Array(dataLen);
+  const padLen = SWISH_STATIC_XORPAD.length; // 127
+  for (let i = 0; i < dataLen; i++) {
+    dec[i] = bytes[i] ^ SWISH_STATIC_XORPAD[i % padLen];
+  }
+
+  const K_PARTY = 0x2985fe5d;
+  const K_MY_STATUS = 0xf25c070e;
+
+  let partyBytes: Uint8Array | null = null;
+  let gameVersionByte = 0;
+
+  let off = 0;
+  let blockCount = 0;
+  while (off + 5 <= dataLen) {
+    const key = u32(dec, off);
+    off += 4;
+    const xk = new SCXorShift32(key);
+    const type = dec[off++] ^ xk.next();
+
+    if (type === 1 || type === 2 || type === 3) {
+      // Bool1 / Bool2 / Bool3 (empty)
+      blockCount++;
+      continue;
+    }
+
+    if (type === 4) {
+      // Object
+      if (off + 4 > dataLen) return null;
+      const numBytes = (u32(dec, off) ^ xk.next32()) | 0;
+      off += 4;
+      if (numBytes < 0 || off + numBytes > dataLen) return null;
+      if (key === K_PARTY || key === K_MY_STATUS) {
+        const arr = new Uint8Array(numBytes);
+        for (let i = 0; i < numBytes; i++) {
+          arr[i] = dec[off + i] ^ xk.next();
+        }
+        if (key === K_PARTY) partyBytes = arr;
+        else if (key === K_MY_STATUS && arr.length > 5) gameVersionByte = arr[0x04];
+      }
+      off += numBytes;
+      blockCount++;
+      continue;
+    }
+
+    if (type === 5) {
+      // Array
+      if (off + 5 > dataLen) return null;
+      const numEntries = (u32(dec, off) ^ xk.next32()) | 0;
+      off += 4;
+      const subType = dec[off++] ^ xk.next();
+      const elemSize = scTypeSize(subType);
+      if (elemSize <= 0 || numEntries < 0) return null;
+      const numBytes = numEntries * elemSize;
+      if (off + numBytes > dataLen) return null;
+      off += numBytes;
+      blockCount++;
+      continue;
+    }
+
+    const sz = scTypeSize(type);
+    if (sz <= 0 || off + sz > dataLen) return null;
+    off += sz;
+    blockCount++;
+  }
+
+  if (!partyBytes || blockCount < 50 || partyBytes.length < 0x158 * 6) return null;
+
+  const party: ParsedSaveMon[] = [];
+  for (let i = 0; i < 6; i++) {
+    const mon = decodePk8(partyBytes.subarray(i * 0x158, (i + 1) * 0x158));
+    if (mon) party.push(mon);
+  }
+
+  const gameLabel =
+    gameVersionByte === 44
+      ? 'Gen 8 · Pokémon Espada (Switch)'
+      : gameVersionByte === 45
+        ? 'Gen 8 · Pokémon Escudo (Switch)'
+        : 'Gen 8 · Pokémon Espada / Escudo (Switch)';
+
+  return {
+    generation: 8,
+    gameLabel,
+    party,
+    warnings: [],
+  };
+}
+
 /**
- * Main entry point: strips DeSmuME .dsv footer if present, auto-detects Gen 3–7 save format,
+ * Main entry point: strips DeSmuME .dsv footer if present, auto-detects Gen 3–8 save format,
  * and returns the live 6-Pokémon party ready for Pokémon Showdown or Locke Tracker.
  */
 export function parsePokemonSaveFile(rawBytes: Uint8Array): ParsedSaveResult {
@@ -600,6 +840,10 @@ export function parsePokemonSaveFile(rawBytes: Uint8Array): ParsedSaveResult {
   if (bytes.length > 0x80000 && bytes.length <= 0x80100) {
     bytes = bytes.subarray(0, 0x80000);
   }
+
+  // 0) Gen 8 Switch SwSh `main` save (SwishCrypto SCBlock)
+  const g8 = tryParseGen8SwSh(bytes);
+  if (g8) return g8;
 
   // 1) Gen 6 / Gen 7 exact 3DS `main` sizes
   const g67 = tryParseGen67(bytes);
@@ -619,7 +863,7 @@ export function parsePokemonSaveFile(rawBytes: Uint8Array): ParsedSaveResult {
 
   throw new Error(
     `No se pudo reconocer esta partida guardada (${rawBytes.length.toLocaleString()} bytes). ` +
-      'Formatos soportados: GBA Gen 3 (.sav 128 KB), NDS Gen 4/5 (.sav/.dsv 512 KB de melonDS/DeSmuME/Lemuroid) y 3DS Gen 6/7 (archivo "main" de Citra/Azahar/Checkpoint).'
+      'Formatos soportados: GBA Gen 3 (.sav 128 KB), NDS Gen 4/5 (.sav/.dsv 512 KB de melonDS/DeSmuME/Lemuroid), 3DS Gen 6/7 (archivo "main" de Citra/Azahar) y Switch Gen 8 Espada/Escudo (archivo "main" de Ryujinx/JKSV).'
   );
 }
 

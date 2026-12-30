@@ -3,11 +3,20 @@
 export interface DetectedRom {
   fileName: string;
   sizeBytes: number;
-  platform: 'GB' | 'GBC' | 'GBA' | 'NDS' | '3DS' | 'UNKNOWN';
-  generation: number; // 1..7, 0 if unknown
+  platform: 'GB' | 'GBC' | 'GBA' | 'NDS' | '3DS' | 'SWITCH' | 'UNKNOWN';
+  generation: number; // 1..8, 0 if unknown
   gameName: string;
   romCode: string;
   levelCapPresetId: string | null;
+  switchInfo?: {
+    gameVersion: 'Sword' | 'Shield';
+    titleId: string;
+    buildId: string;
+    isV132: boolean;
+    sourceRomfs: string;
+    sourceExefs: string;
+    hasExefs: boolean;
+  };
   capabilities: {
     hasAbilities: boolean;
     hasMegas: boolean;
@@ -18,6 +27,7 @@ export interface DetectedRom {
     hasForgettableHms: boolean;
     hasOfflineBrowserEngine: boolean;
     is3ds: boolean;
+    isSwitch?: boolean;
   };
 }
 

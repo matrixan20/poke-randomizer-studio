@@ -27,6 +27,12 @@ import {
   syncLivePartyIntoRun,
 } from '../src/core/universal/soullink';
 import { encodeToUprFvxSettingsString } from '../src/core/universal/uprFvxEncoder';
+import {
+  discoverSwitchDumps,
+  getRyujinxPaths,
+  inspectSwitchDump,
+  runSwShRandomizeForSeed,
+} from './swshRunner';
 
 const execFileAsync = promisify(execFile);
 
@@ -37,6 +43,8 @@ const ENGINE_DIR = path.join(ROOT, 'engine');
 const UPR_DIR = path.join(ENGINE_DIR, 'upr-fvx');
 const JAVA_BIN = path.join(UPR_DIR, 'java', 'bin', 'java.exe');
 const UPR_JAR = path.join(UPR_DIR, 'UPR-FVX.jar');
+const SWSH_ENGINE_DIR = path.join(ENGINE_DIR, 'swsh-engine');
+const SWSH_SCRIPT = path.join(SWSH_ENGINE_DIR, 'CustomSwShRandomizer.ps1');
 const XDELTA_BIN = path.join(ENGINE_DIR, 'tools', 'xdelta3.exe');
 const CLOUDFLARED_BIN = path.join(ENGINE_DIR, 'tools', 'cloudflared.exe');
 const TMP_ROOT = path.join(ENGINE_DIR, 'jobs');
@@ -202,11 +210,12 @@ function serializeRoomPayload(room: CoopRoom) {
   };
 }
 
-// Discover recent Gen 3-7 save files (.sav, .dsv, 3DS main) in standard PC emulator folders
+// Discover recent Gen 3-8 save files (.sav, .dsv, 3DS/Switch main) in standard PC emulator folders
 const VALID_SAVE_SIZES = new Set([0x20000, 0x20010, 0x80000, 0x65600, 0x76000, 0x6be00, 0x6cc00]);
 function isLikelyPokemonSaveSize(size: number): boolean {
   if (VALID_SAVE_SIZES.has(size)) return true;
   if (size > 0x80000 && size <= 0x80100) return true; // DeSmuME .dsv
+  if (size >= 0x100000 && size <= 0x240000) return true; // Switch Gen 8 SwSh main (~1.53 MB)
   return false;
 }
 
@@ -216,13 +225,14 @@ function discoverEmulatorSaves(): { path: string; name: string; emulator: string
   const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
 
   const roots: { dir: string; emulator: string; maxDepth: number }[] = [
+    { dir: path.join(appData, 'Ryujinx', 'bis', 'user', 'save'), emulator: 'Ryujinx (Switch)', maxDepth: 4 },
     { dir: path.join(appData, 'melonDS'), emulator: 'melonDS', maxDepth: 3 },
     { dir: path.join(localAppData, 'melonDS'), emulator: 'melonDS', maxDepth: 3 },
     { dir: path.join(appData, 'Azahar', 'sdmc'), emulator: 'Azahar (3DS)', maxDepth: 6 },
     { dir: path.join(appData, 'Citra', 'sdmc'), emulator: 'Citra (3DS)', maxDepth: 6 },
     { dir: path.join(home, 'Documents'), emulator: 'Documentos', maxDepth: 3 },
     { dir: path.join(home, 'Downloads'), emulator: 'Descargas', maxDepth: 2 },
-    { dir: path.resolve(ROOT, '..'), emulator: 'Carpeta Scratch', maxDepth: 2 },
+    { dir: path.resolve(ROOT, '..'), emulator: 'Carpeta Scratch', maxDepth: 3 },
   ];
 
   const found: { path: string; name: string; emulator: string; sizeBytes: number; mtimeMs: number }[] = [];
@@ -742,8 +752,10 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/status' && req.method === 'GET') {
       return sendJson(res, 200, {
         online: true,
-        engine: 'Universal Pokémon Randomizer FVX v1.6.4 (Gen 1–7)',
+        engine: 'UPR-FVX v1.6.4 (Gen 1–7) + Switch Gen 8 (Espada/Escudo v1.3.2)',
         javaAvailable: fs.existsSync(JAVA_BIN) && fs.existsSync(UPR_JAR),
+        swshAvailable: fs.existsSync(SWSH_SCRIPT),
+        ryujinxAvailable: getRyujinxPaths().available,
         xdeltaAvailable: fs.existsSync(XDELTA_BIN),
         cloudflaredAvailable: fs.existsSync(CLOUDFLARED_BIN),
         tunnelRunning: Boolean(publicTunnelUrl && tunnelProc && !tunnelProc.killed),
@@ -753,6 +765,72 @@ const server = http.createServer(async (req, res) => {
         lanUrls: getLanUrls(),
         port: PORT,
       });
+    }
+
+    // 1.7 Nintendo Switch Gen 8 (Sword/Shield v1.3.2) Dump Auto-Discovery, Inspection & Solo Randomization
+    if (pathname === '/api/switch/discover' && req.method === 'GET') {
+      return sendJson(res, 200, {
+        swshAvailable: fs.existsSync(SWSH_SCRIPT),
+        ryujinxAvailable: getRyujinxPaths().available,
+        dumps: discoverSwitchDumps(ROOT),
+      });
+    }
+
+    if (pathname === '/api/switch/inspect' && req.method === 'POST') {
+      const body = await readJsonBody<{ folderPath: string }>(req);
+      if (!body?.folderPath) {
+        return sendJson(res, 400, { error: 'Indica la ruta de la carpeta con el dump de Espada o Escudo.' });
+      }
+      const dump = inspectSwitchDump(body.folderPath);
+      if (!dump) {
+        return sendJson(res, 422, {
+          error:
+            'No se encontró una estructura RomFS válida de Pokémon Espada/Escudo en esa carpeta (debe contener Romfs/bin/pml o bin/pml).',
+        });
+      }
+      if (!dump.valid) {
+        return sendJson(res, 422, {
+          error: `Dump incompleto. Faltan archivos clave: ${dump.missingFiles.join(', ')}`,
+          dump,
+        });
+      }
+      return sendJson(res, 200, { dump });
+    }
+
+    if (pathname === '/api/switch/randomize' && req.method === 'POST') {
+      const body = await readJsonBody<{ folderPath: string; settings: UniversalSettings }>(req);
+      if (!body?.folderPath || !body?.settings) {
+        return sendJson(res, 400, { error: 'Faltan folderPath y settings para randomizar Switch.' });
+      }
+      const dump = inspectSwitchDump(body.folderPath);
+      if (!dump || !dump.valid) {
+        return sendJson(res, 422, {
+          error: 'No se encontró un dump válido de Pokémon Espada/Escudo en esa carpeta.',
+        });
+      }
+      try {
+        const result = await runSwShRandomizeForSeed({
+          swshEngineDir: SWSH_ENGINE_DIR,
+          tmpRoot: TMP_ROOT,
+          dump,
+          settings: body.settings,
+          allowAutoInstallRyujinx: true,
+        });
+        jobs.set(result.jobId, {
+          id: result.jobId,
+          romPath: result.romPath,
+          romFileName: result.romFileName,
+          logPath: result.logPath,
+          logFileName: result.logFileName,
+          guidePath: result.guidePath,
+          guideFileName: result.guideFileName,
+          createdAt: Date.now(),
+        });
+        return sendJson(res, 200, result);
+      } catch (err: unknown) {
+        const e = err as Error & { detail?: string; status?: number };
+        return sendJson(res, e.status || 500, { error: e.message, detail: e.detail });
+      }
     }
 
     // 1.5 1-Click Online Tunnel Control (cloudflared)
@@ -1004,6 +1082,132 @@ const server = http.createServer(async (req, res) => {
       const action = parts[4];
       const room = coopRooms.get(code || '');
       if (!room) return sendJson(res, 404, { error: `Sala ${code} no encontrada.` });
+
+      // Generate Per-Player Switch Mod Pack (.zip + Anti-Spoiler Guide + Spoiler .txt) inside the Room!
+      if (action === 'generate-switch-packs') {
+        const body = await readJsonBody<{ folderPath: string; settings: UniversalSettings }>(req);
+        if (!body?.folderPath || !body?.settings) {
+          return sendJson(res, 400, { error: 'Faltan folderPath y settings para generar packs Switch.' });
+        }
+        const dump = inspectSwitchDump(body.folderPath);
+        if (!dump || !dump.valid) {
+          return sendJson(res, 422, { error: 'Dump de Pokémon Espada/Escudo inválido o incompleto.' });
+        }
+        const baseSettings = body.settings;
+        try {
+          room.settingsCode = encodeUniversalCode(baseSettings);
+          room.gameName = dump.gameName;
+          const players = room.run.players;
+          const totalSteps = room.run.distinctSeeds ? players.length : 1;
+          room.packs = {};
+
+          if (!room.run.distinctSeeds) {
+            room.packGenStatus = {
+              active: true,
+              current: 1,
+              total: 1,
+              message: `Generando Mod Pack Switch (${baseSettings.seed}) para ${players.length} jugadores...`,
+            };
+            broadcastCoopRoom(room);
+
+            const resOne = await runSwShRandomizeForSeed({
+              swshEngineDir: SWSH_ENGINE_DIR,
+              tmpRoot: TMP_ROOT,
+              dump,
+              settings: baseSettings,
+              playerTag: code,
+              allowAutoInstallRyujinx: false,
+            });
+            jobs.set(resOne.jobId, {
+              id: resOne.jobId,
+              romPath: resOne.romPath,
+              romFileName: resOne.romFileName,
+              logPath: resOne.logPath,
+              logFileName: resOne.logFileName,
+              guidePath: resOne.guidePath,
+              guideFileName: resOne.guideFileName,
+              keepLonger: true,
+              createdAt: Date.now(),
+            });
+            for (const p of players) {
+              room.packs[p.id] = {
+                playerId: p.id,
+                playerName: p.name,
+                teamId: p.teamId,
+                teamName: p.teamName,
+                seed: baseSettings.seed,
+                romFileName: resOne.suggestedFileName,
+                sizeBytes: resOne.sizeBytes,
+                romUrl: resOne.downloadUrl,
+                guideUrl: resOne.guideUrl,
+                logUrl: resOne.logUrl,
+                starters: resOne.starters,
+                levelCapsCount: resOne.levelCaps.length,
+                generatedAt: Date.now(),
+              };
+            }
+          } else {
+            for (let i = 0; i < players.length; i++) {
+              const p = players[i];
+              const pSeed = p.playerSeed || `${baseSettings.seed}-P${i + 1}`;
+              room.packGenStatus = {
+                active: true,
+                current: i + 1,
+                total: totalSteps,
+                message: `Generando Mod Pack Switch para ${p.name} (${i + 1}/${totalSteps}) · Seed: ${pSeed}`,
+              };
+              broadcastCoopRoom(room);
+
+              const pSettings: UniversalSettings = { ...baseSettings, seed: pSeed };
+              const resOne = await runSwShRandomizeForSeed({
+                swshEngineDir: SWSH_ENGINE_DIR,
+                tmpRoot: TMP_ROOT,
+                dump,
+                settings: pSettings,
+                playerTag: p.name,
+                allowAutoInstallRyujinx: i === 0 && baseSettings.swshAutoInstallRyujinx,
+              });
+              jobs.set(resOne.jobId, {
+                id: resOne.jobId,
+                romPath: resOne.romPath,
+                romFileName: resOne.romFileName,
+                logPath: resOne.logPath,
+                logFileName: resOne.logFileName,
+                guidePath: resOne.guidePath,
+                guideFileName: resOne.guideFileName,
+                keepLonger: true,
+                createdAt: Date.now(),
+              });
+              room.packs[p.id] = {
+                playerId: p.id,
+                playerName: p.name,
+                teamId: p.teamId,
+                teamName: p.teamName,
+                seed: pSeed,
+                romFileName: resOne.suggestedFileName,
+                sizeBytes: resOne.sizeBytes,
+                romUrl: resOne.downloadUrl,
+                guideUrl: resOne.guideUrl,
+                logUrl: resOne.logUrl,
+                starters: resOne.starters,
+                levelCapsCount: resOne.levelCaps.length,
+                generatedAt: Date.now(),
+              };
+            }
+          }
+
+          room.packGenStatus = null;
+          room.updatedAt = Date.now();
+          saveRoomToDisk(room);
+          broadcastCoopRoom(room);
+          return sendJson(res, 200, serializeRoomPayload(room));
+        } catch (err: unknown) {
+          room.packGenStatus = null;
+          broadcastCoopRoom(room);
+          const e = err as Error & { detail?: string; status?: number };
+          return sendJson(res, e.status || 500, { error: e.message, detail: e.detail });
+        }
+      }
 
       // Generate Per-Player ROM + Anti-Spoiler Guide + Spoiler .txt Packs directly inside the Room!
       if (action === 'generate-packs') {
@@ -1435,13 +1639,14 @@ setInterval(() => {
 server.listen(PORT, '0.0.0.0', () => {
   console.log('');
   console.log('====================================================================');
-  console.log('   POKERANDOMIZER STUDIO v2.4 — SERVIDOR CENTRAL MULTIJUGADOR');
+  console.log('   POKERANDOMIZER STUDIO v2.6 — SERVIDOR CENTRAL (GEN 1–8 SWITCH)');
   console.log('====================================================================');
   console.log(`   PC (Local)  : http://localhost:${PORT}`);
   for (const u of getLanUrls()) {
     console.log(`   Celular WiFi: ${u}`);
   }
-  console.log(`   Motor UPR   : ${fs.existsSync(UPR_JAR) ? 'UPR-FVX v1.6.4 LISTO' : 'NO ENCONTRADO'}`);
+  console.log(`   Motor Gen1-7: ${fs.existsSync(UPR_JAR) ? 'UPR-FVX v1.6.4 LISTO' : 'NO ENCONTRADO'}`);
+  console.log(`   Motor Switch: ${fs.existsSync(SWSH_SCRIPT) ? 'SwSh v1.3.2 + ExLaunch LISTO' : 'NO ENCONTRADO'}`);
   console.log(`   Parcheador  : ${fs.existsSync(XDELTA_BIN) ? 'xdelta3 + BPS + IPS LISTO' : 'BPS + IPS'}`);
   console.log(`   Salas Activas: ${coopRooms.size}`);
   console.log('====================================================================');

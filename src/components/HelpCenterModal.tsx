@@ -115,8 +115,21 @@ const HELP_CHAPTERS: HelpChapter[] = [
           'DeSmuME (NDS): guarda un archivo .dsv en la carpeta Battery/. La app quita el pie .dsv automáticamente.',
           'mGBA / GBA.emu (GBA): guarda un archivo .sav (128 KB) junto a tu ROM .gba.',
           'Azahar / Citra (3DS): haz clic derecho sobre el juego en el emulador → "Abrir ubicación de datos de guardado" y selecciona el archivo llamado "main" (sin extensión).',
+          'Ryujinx (Nintendo Switch · Espada/Escudo): clic derecho en el juego → "Abrir directorio de guardado de usuario" y selecciona el archivo "main" (~1.53 MB). El botón "Buscar saves PC" también lo detecta automáticamente.',
         ],
-        keywords: 'donde esta el sav melonds desmume mgba azahar citra 3ds main ruta carpeta',
+        keywords: 'donde esta el sav melonds desmume mgba azahar citra 3ds ryujinx switch espada escudo main ruta carpeta',
+      },
+      {
+        title: 'Nintendo Switch (Gen 8 · Pokémon Espada / Escudo v1.3.2)',
+        badge: 'Fase 2 Switch',
+        steps: [
+          '1. En Paso 1 elige la pestaña "Switch Gen 8 (Espada / Escudo)" y haz clic en tu dump detectado automáticamente (o pega la carpeta que contiene Romfs + main).',
+          '2. En Paso 3 → Pokémon Salvajes, por defecto queda activo "Caminantes Originales · Pelea Random (Zona)": verás los Pokémon originales caminando (ej. Wooloo en Ruta 1), pero al tocarlos y entrar al combate te saldrá el Pokémon randomizado (vía módulo ExLaunch v1.3.2).',
+          '3. Pulsa "Randomizar Switch (Mod Pack .zip)" (o "Generar Packs para Toda la Sala" en multijugador). Genera un .zip liviano (~2 MB) con romfs, exefs (subsdk9 + main.npdm del Title ID correcto), sdcard/config/swsh-mods-exl/config.toml y Guía Anti-Spoiler HTML.',
+          '4. En Ryujinx: puedes activar "Instalar automáticamente en Ryujinx al terminar", o descomprimir el .zip copiando la carpeta del mod en mods/contents/<TitleID>/ y config.toml en sdcard/config/swsh-mods-exl/.',
+        ],
+        tip: 'Asegúrate de tener la actualización v1.3.2 instalada en Ryujinx para que funcione el módulo ExLaunch de caminantes ocultos.',
+        keywords: 'switch gen 8 espada escudo sword shield ryujinx exlaunch caminantes overworld wooloo romfs exefs mod',
       },
       {
         title: 'Detección automática de 0 PS (Caídos) y Level Caps',

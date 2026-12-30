@@ -1,15 +1,18 @@
-# PokeRandomizer Studio v2.5 — Servidor Central Multijugador & Universal (Gen 1–7)
+# PokeRandomizer Studio v2.6 — Servidor Central Multijugador & Universal (Gen 1–8 · Switch)
 
-Aplicación web moderna en español para **Desktop y Celular**, conectada al motor oficial **Universal Pokémon Randomizer FVX v1.6.4** (con Java 25 portable incluido) para **Gen 1 a Gen 7** (GB, GBC, GBA, NDS y 3DS), con **Servidor Multijugador desde el inicio**, **Auto-Sync de `.sav` en vivo**, **Modo Online en 1 clic**, **PokeInfo** y un modo **100% offline en un solo archivo HTML** para DS.
+Aplicación web moderna en español para **Desktop y Celular**, conectada a **Universal Pokémon Randomizer FVX v1.6.4** (Gen 1–7: GB, GBC, GBA, NDS, 3DS) y al motor **Nintendo Switch Gen 8 (Pokémon Espada y Escudo v1.3.2 + ExLaunch)**, con **Servidor Multijugador desde el inicio**, **Caminantes Originales con Combate Random en Switch**, **Auto-Sync de `.sav` / `main` en vivo** (incluyendo Ryujinx), **Modo Online en 1 clic**, **PokeInfo** y un modo **100% offline en un solo archivo HTML** para DS.
 
-## Instalación en un PC nuevo (Windows)
+## Instalación en un PC nuevo (Windows · Cero instalaciones)
 
-Requisito previo: **Node.js 20+** ([nodejs.org](https://nodejs.org)).
+**No necesitas instalar Node.js, Java ni Python manualmente.**
 
-1. Descarga el `.zip` del repositorio (o haz `git clone`) y descomprímelo.
-2. Haz **doble clic en `Iniciar_PokeRandomizer.bat`** (o ejecuta `powershell -ExecutionPolicy Bypass -File .\setup.ps1`).
-   * En la primera ejecución se instalan automáticamente las dependencias de Node, **UPR-FVX v1.6.4** (con Java 25 portable) y **`xdelta3.exe`**, se crea un **acceso directo `PokeRandomizer Studio` con icono en tu Escritorio y Menú Inicio**, y se abre en **ventana nativa de escritorio** (sin barras de navegador).
-   * Si algún día mueves la carpeta, ejecuta `Crear_Acceso_Directo.bat` para actualizar el acceso directo.
+* **Modo Paquete Portable Todo-en-Uno (recomendado para compartir):**
+  1. En tu PC ejecuta `npm run build:portable` para generar `release\PokeRandomizer-Studio-v2.6-Portable.zip` (ya trae adentro Node.js portable, Python 3 portable, Java 25 portable + UPR-FVX, motor Switch Gen 8 + ExLaunch, `xdelta3.exe` y el servidor precompilado **sin `node_modules`**).
+  2. En cualquier otro PC Windows, solo descomprime el `.zip` y haz **doble clic en `Iniciar_PokeRandomizer.bat`**.
+* **Modo desde GitHub (`git clone` / `.zip` del repo):**
+  1. Descomprime la carpeta y haz **doble clic en `Iniciar_PokeRandomizer.bat`** (o ejecuta `powershell -ExecutionPolicy Bypass -File .\setup.ps1`).
+  2. Si el PC no tiene Node.js ni Python instalados, `setup.ps1` descarga automáticamente las versiones portables oficiales dentro de `engine/` (sin instaladores ni permisos de administrador), instala UPR-FVX v1.6.4 + Java 25 portable, el motor Switch Gen 8 y `xdelta3.exe`, crea el acceso directo en el Escritorio y abre la app en ventana nativa.
+  3. Si algún día mueves la carpeta, ejecuta `Crear_Acceso_Directo.bat` para actualizar el acceso directo.
 
 ## Cómo usarlo
 

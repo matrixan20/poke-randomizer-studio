@@ -1,11 +1,16 @@
 # Dependencies & Build outputs
 node_modules/
 dist/
+dist-server/
 dist-single/
+release/
 *.tsbuildinfo
 
 # Downloaded third-party engines & runtime jobs (auto-installed via setup.ps1)
+engine/node/
+engine/python/
 engine/upr-fvx/
+engine/swsh-engine/
 engine/tools/
 engine/jobs/
 engine/rooms/

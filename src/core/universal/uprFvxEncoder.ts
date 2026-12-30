@@ -271,11 +271,11 @@ export function encodeToUprFvxSettingsString(
   // 24: Tutors good damaging
   out.push(0);
 
-  // 25: In-game trades
+  // 25: In-game trades (Gen 1–7 scripts require a fixed species, so wonder_trade falls back to randomize_given)
   out.push(
     bits(
       s.inGameTradesMode === 'randomize_both',
-      s.inGameTradesMode === 'randomize_given',
+      s.inGameTradesMode === 'randomize_given' || s.inGameTradesMode === 'wonder_trade',
       s.tradesRandomItems,
       s.tradesRandomIVs,
       false,
