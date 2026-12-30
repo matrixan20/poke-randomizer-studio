@@ -25,15 +25,20 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
   ```
   Genera `dist-single/index.html`, que puedes copiar al celular y abrir en Chrome sin servidor ni internet.
 
-## Funcionalidades actuales (v2.1 — Gen 1 a Gen 7)
+## Funcionalidades actuales (v2.2 — Gen 1 a Gen 7)
 
 1. **Randomizer Universal (Gen 1–7) + Guía Anti-Spoiler HTML:**
    * Auto-detección de ROM (`.gb`, `.gbc`, `.gba`, `.nds`, `.3ds`, `.cia`, `.cxi`), presets de 1 clic y código **`PRS2-...`** compartible por WhatsApp.
    * Escalado de niveles paso **`1%`** (`-50%` a `+100%`), baneo independiente de **Superguarda (*Wonder Guard*)**, **evoluciones facilitadas** (pseudolegendarios a Nv. 40), **Carameloraro a 10₽** en tienda principal + segundo vendedor 100% aleatorio, jefes hasta `+5` (tope estricto 6), Megas (Gen 6–7), MTs infinitas, MOs olvidables, ataques/stats actualizados (*Chupavidas* 80 BP), salida **3DS LayeredFS `.zip`** y **Spoiler Log `.txt`**.
-   * **📘 Guía de Partida Anti-Spoiler (`Guia_<Juego>_<Semilla>.html`):** archivo web 100% offline con **buscador instantáneo de evoluciones modificadas** (sin spoilear jefes ni rutas), Level Caps interactivos con checklist, resumen de reglas/QoL y zona de spoilers protegida tras botón de confirmación.
+   * **📘 Guía de Partida Anti-Spoiler (`Guia_<Juego>_<Semilla>.html`):** archivo web 100% offline con **buscador instantáneo de evoluciones modificadas**, Level Caps interactivos (con aviso sutil **`🧬 Tiene Mega`** solo si el jefe lleva Mega, sin spoilear su tipo), reglas/QoL y zona de spoilers protegida.
 2. **Level Caps:** extrae los caps exactos (`{LVLC}`) del Spoiler Log de tu ROM (o los recalcula por juego con tu `%` de entrenadores) + validador antitrampas para tu equipo de 6.
-3. **Tracker de Locke / Dualocke:** listas de rutas precargadas para Gen 3–7, estados (`Equipo`, `PC`, `Caído 💀`, `Fallado`, `Dupes`), modo **Dualocke** (vínculo del amigo), alertas automáticas contra el Level Cap actual, sincronización desde `.sav`, respaldo `.json` y envío en 1 clic a Showdown.
-4. **Exportador a Pokémon Showdown + Importador de `.sav` / `.dsv` / `main`:** arrastra tu partida guardada real de emulador (GBA Gen 3, NDS Gen 4/5 melonDS/DeSmuME/Lemuroid, 3DS Gen 6/7 Citra/Azahar) para leer tu equipo vivo con IVs, EVs, naturaleza, habilidad, objeto y movimientos listos para copiar a Showdown.
+3. **Centro Locke · Dualocke · TriSoulLink (1 a 4 Jugadores):**
+   * **Vínculos reales + Muerte en Cadena (`💀`):** cuando cae un Pokémon en una ruta vinculada, se marca automáticamente toda la pareja/trío como caído.
+   * **Sala Co-op en Vivo (SSE):** crea/únete a una sala (`SL-XXXX`) sobre Wi-Fi local o Tailscale; botón **"🚨 ¡Me comí un Trainer! (Esperar)"** para avisar a tus compañeros, marcarse *Listo* y pelear a la par.
+   * **🛡️ Analizador de Debilidades y Cobertura (18 tipos):** detecta debilidades compartidas (`×4`/`×2`), inmunidades por habilidad (*Levitación*, *Absorbe Agua*, etc.), cobertura ofensiva de movimientos y **usa automáticamente tipos randomizados** si hay Spoiler Log cargado.
+   * **⚔️ Marcador de Duals + Importador de Replays de Showdown (`.html`/log):** extrae automáticamente ganador, turnos y Pokémon MVP por KOs.
+   * **🏆 Tarjeta "Salón de la Fama" en PNG HD (1600px):** genera póster descargable adaptado a **Solo (1P)**, **Dualocke (2P con vínculos y marcador)** o **TriSoulLink (3–4P)**.
+4. **Exportador a Pokémon Showdown + Importador de `.sav` / `.dsv` / `main`:** arrastra tu partida guardada real (GBA Gen 3, NDS Gen 4/5 melonDS/DeSmuME/Lemuroid, 3DS Gen 6/7 Citra/Azahar) para leer tu equipo vivo con IVs, EVs, naturaleza, habilidad, objeto y ataques + análisis de cobertura en vivo.
 5. **Mods y Parcheador:** parcheador nativo **`.xdelta` (`xdelta3`) + `.bps` + `.ips`** + catálogo curado de mods (Gen 3–7).
 
 ## Roadmap — Fase 2 (en preparación)

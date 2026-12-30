@@ -19,6 +19,13 @@ import {
 } from './universal/saveParser';
 import { DEFAULT_UNIVERSAL_SETTINGS, UNIVERSAL_PRESETS, decodeUniversalCode, encodeUniversalCode } from './universal/settings';
 import { createEmptyMon, formatTeamToShowdown, parseSpoilerLogForShowdown } from './universal/showdown';
+import {
+  applyChainDeath,
+  createSoulLinkRun,
+  migrateLegacyRun,
+  parseShowdownBattleLog,
+} from './universal/soullink';
+import { analyzeTeamCoverage, computeDefenseMultiplier } from './universal/typeAnalyzer';
 import { encodeToUprFvxSettingsString } from './universal/uprFvxEncoder';
 
 function testBlzAndNarc() {
@@ -327,7 +334,101 @@ Set starter 3 to Rotom
   assert.ok(html.includes('Revelar Spoilers'));
   assert.ok(html.includes('GUIDE-2026'));
   assert.ok(html.includes('PRS2-'));
-  console.log('✓ Anti-Spoiler HTML Guide parser & generator passed');
+
+  // Verify Mega-only boss hint without leaking leader's main type
+  const megaLog = `
+( Level Caps {LVLC} )
+Cynthia - Level Cap: 68
+( Trainer Pokemon {TRPK} )
+#1 Champion Cynthia:
+Garchomp Lv68 @ Garchompite
+`;
+  const megaParsed = parseGuideFromLog(megaLog, { gameName: 'Test Gen 6', seed: 'MEGA-1' });
+  assert.equal(megaParsed.levelCaps[0].hasMega, true, 'Should flag Mega-holding boss cleanly');
+  const megaHtml = generateAntiSpoilerGuideHtml(megaParsed);
+  assert.ok(megaHtml.includes('Tiene Mega'));
+
+  console.log('✓ Anti-Spoiler HTML Guide & Mega-only boss hints passed');
+}
+
+function testTypeAnalyzerAndSoulLink() {
+  // 1) Defense multipliers & ability immunities
+  assert.equal(computeDefenseMultiplier('Ice', ['Dragon', 'Ground']), 4, 'Garchomp must be 4x weak to Ice');
+  assert.equal(computeDefenseMultiplier('Ground', ['Electric'], 'Levitate'), 0, 'Levitate must grant Ground immunity');
+  assert.equal(computeDefenseMultiplier('Water', ['Fire'], 'Water Absorb'), 0, 'Water Absorb must grant Water immunity');
+
+  // 2) Full team coverage + randomized Spoiler Log type override
+  const spoiler = parseSpoilerLogForShowdown(`
+445|GARCHOMP|FAIRY/STEEL|600|108|130|95|80|85|102|Intimidate|Levitate|
+`);
+  const analysis = analyzeTeamCoverage(
+    [
+      { species: 'Garchomp', ability: 'Levitate', moves: ['Earthquake', 'Ice Beam', 'Moonblast', 'Flamethrower'] },
+      { species: 'Lucario', ability: 'Justified', moves: ['Close Combat', 'Shadow Ball'] },
+      { species: 'Scizor', ability: 'Technician', moves: ['Bullet Punch', 'U-turn'] },
+    ],
+    spoiler
+  );
+  assert.equal(analysis.members.length, 3);
+  assert.deepEqual(analysis.members[0].types, ['Fairy', 'Steel'], 'Must use randomized types from Spoiler Log!');
+  assert.equal(analysis.members[0].typesFromSpoiler, true);
+  assert.ok(analysis.coveredTypesCount >= 12, `Expected broad offensive coverage, got ${analysis.coveredTypesCount}`);
+
+  // 3) TriSoulLink (3 players) + Chain Death
+  const run = createSoulLinkRun({
+    presetId: 'platinum',
+    seed: 'TRI-2026',
+    playerNames: ['Matías', 'Pancho', 'Cami'],
+  });
+  assert.equal(run.players.length, 3);
+  run.encounters[0].status = 'team';
+  run.encounters[0].slots[0].species = 'Garchomp';
+  run.encounters[0].slots[1].species = 'Lucario';
+  run.encounters[0].slots[2].species = 'Milotic';
+
+  const afterDeath = applyChainDeath(run, run.encounters[0].id, 'p2', 'Ruta 205 (Entrenador)');
+  assert.equal(afterDeath.encounters[0].status, 'dead', 'Entire 3P linked route must die on chain death');
+  assert.ok(afterDeath.encounters[0].deathNote?.includes('Lucario'));
+  assert.ok(afterDeath.encounters[0].deathNote?.includes('Garchomp'));
+  assert.ok(afterDeath.encounters[0].deathNote?.includes('Milotic'));
+
+  // 4) Legacy run migration
+  const migrated = migrateLegacyRun({
+    id: 'old1',
+    name: 'Old Dual',
+    gameId: 'platinum',
+    dualocke: true,
+    seed: 'S1',
+    createdAt: '2026-01-01',
+    encounters: [{ id: 'e1', route: 'Ruta 201', status: 'team', species: 'Piplup', nickname: 'Pip', level: 12, partnerSpecies: 'Chimchar' }],
+  });
+  assert.ok(migrated && migrated.players.length === 2);
+  assert.equal(migrated.encounters[0].slots[1].species, 'Chimchar');
+
+  // 5) Showdown HTML Replay / Battle Log parser
+  const sampleReplay = `
+<script type="text/plain" class="battle-log-data">
+|player|p1|Matias|red
+|player|p2|Pancho|blue
+|turn|1
+|switch|p1a: Chompy|Garchomp, L50, M|100/100
+|switch|p2a: Aura|Lucario, L50, M|100/100
+|faint|p2a: Aura
+|turn|2
+|switch|p2a: Star|Staraptor, L50, M|100/100
+|faint|p2a: Star
+|win|Matias
+</script>
+`;
+  const rep = parseShowdownBattleLog(sampleReplay);
+  assert.equal(rep.player1, 'Matias');
+  assert.equal(rep.player2, 'Pancho');
+  assert.equal(rep.winner, 'Matias');
+  assert.equal(rep.turns, 2);
+  assert.equal(rep.mvpSpecies, 'Garchomp');
+  assert.equal(rep.mvpKos, 2);
+
+  console.log('✓ Type Analyzer (18 types + abilities + Spoiler types), TriSoulLink Chain Death & Showdown Replay parser passed');
 }
 
 function testGen3To7SaveParsers() {
@@ -489,4 +590,5 @@ testOfflineEngineUpgrades();
 testIpsPatcher();
 testAntiSpoilerGuideGenerator();
 testGen3To7SaveParsers();
-console.log('ALL V2.1 TESTS PASSED!');
+testTypeAnalyzerAndSoulLink();
+console.log('ALL V2.2 TESTS PASSED!');

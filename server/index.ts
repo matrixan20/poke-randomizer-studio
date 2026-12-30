@@ -14,6 +14,7 @@ import { applyRomPatch } from '../src/core/patcher/romPatcher';
 import { hashSeed } from '../src/core/platinum/rng';
 import { generateAntiSpoilerGuideHtml, parseGuideFromLog } from '../src/core/universal/guideGenerator';
 import { UniversalSettings } from '../src/core/universal/settings';
+import { CoopCombatAlert, SoulLinkRun } from '../src/core/universal/soullink';
 import { encodeToUprFvxSettingsString } from '../src/core/universal/uprFvxEncoder';
 
 const execFileAsync = promisify(execFile);
@@ -47,6 +48,48 @@ interface JobRecord {
 
 const jobs = new Map<string, JobRecord>();
 const patchUploads = new Map<string, { romPath: string; romName: string; createdAt: number }>();
+
+// Real-time SoulLink / Dualocke / TriSoulLink Co-op Rooms (SSE — zero extra dependencies)
+interface CoopRoom {
+  code: string;
+  run: SoulLinkRun;
+  combatAlert: CoopCombatAlert | null;
+  clients: Set<http.ServerResponse>;
+  updatedAt: number;
+}
+const coopRooms = new Map<string, CoopRoom>();
+
+function readJsonBody<T>(req: http.IncomingMessage): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('error', reject);
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as T);
+      } catch (e) {
+        reject(e);
+      }
+    });
+  });
+}
+
+function broadcastCoopRoom(room: CoopRoom): void {
+  const payload = `data: ${JSON.stringify({
+    code: room.code,
+    run: room.run,
+    combatAlert: room.combatAlert,
+    onlineCount: room.clients.size,
+    updatedAt: room.updatedAt,
+  })}\n\n`;
+  for (const client of room.clients) {
+    try {
+      client.write(payload);
+    } catch {
+      room.clients.delete(client);
+    }
+  }
+}
 
 function getLanUrls(): string[] {
   const urls: string[] = [];
@@ -467,6 +510,98 @@ const server = http.createServer(async (req, res) => {
       });
       fs.createReadStream(filePath).pipe(res);
       return;
+    }
+
+    // 5.5 Real-Time SoulLink / Dualocke / TriSoulLink Co-op Rooms (SSE)
+    if (pathname === '/api/coop/rooms' && req.method === 'POST') {
+      const body = await readJsonBody<{ run: SoulLinkRun }>(req);
+      if (!body?.run) return sendJson(res, 400, { error: 'Falta el objeto run para crear la sala.' });
+      const code = `SL-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      const room: CoopRoom = {
+        code,
+        run: body.run,
+        combatAlert: null,
+        clients: new Set(),
+        updatedAt: Date.now(),
+      };
+      coopRooms.set(code, room);
+      return sendJson(res, 200, { code, run: room.run, combatAlert: null });
+    }
+
+    if (pathname.startsWith('/api/coop/') && req.method === 'GET' && pathname.endsWith('/stream')) {
+      const code = pathname.split('/')[3]?.toUpperCase();
+      const room = coopRooms.get(code || '');
+      if (!room) {
+        return sendJson(res, 404, { error: `Sala ${code} no encontrada.` });
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+        'Access-Control-Allow-Origin': '*',
+      });
+      room.clients.add(res);
+      broadcastCoopRoom(room);
+      req.on('close', () => {
+        room.clients.delete(res);
+        broadcastCoopRoom(room);
+      });
+      return;
+    }
+
+    if (pathname.startsWith('/api/coop/') && req.method === 'POST') {
+      const parts = pathname.split('/');
+      const code = parts[3]?.toUpperCase();
+      const action = parts[4];
+      const room = coopRooms.get(code || '');
+      if (!room) return sendJson(res, 404, { error: `Sala ${code} no encontrada.` });
+
+      if (action === 'state') {
+        const body = await readJsonBody<{ run: SoulLinkRun }>(req);
+        if (body?.run) {
+          room.run = body.run;
+          room.updatedAt = Date.now();
+          broadcastCoopRoom(room);
+        }
+        return sendJson(res, 200, { ok: true, code, updatedAt: room.updatedAt });
+      }
+
+      if (action === 'combat-alert') {
+        const body = await readJsonBody<{
+          triggeredBy: string;
+          routeOrBoss: string;
+          kind: 'route_trainer' | 'gym_boss' | 'duel';
+          clear?: boolean;
+        }>(req);
+        if (body.clear) {
+          room.combatAlert = null;
+        } else {
+          room.combatAlert = {
+            id: crypto.randomBytes(4).toString('hex'),
+            triggeredBy: body.triggeredBy || 'Compañero',
+            routeOrBoss: body.routeOrBoss || 'Entrenador en ruta',
+            kind: body.kind || 'route_trainer',
+            createdAt: Date.now(),
+            readyPlayers: [body.triggeredBy || 'Compañero'],
+            active: true,
+          };
+        }
+        room.updatedAt = Date.now();
+        broadcastCoopRoom(room);
+        return sendJson(res, 200, { ok: true, combatAlert: room.combatAlert });
+      }
+
+      if (action === 'ready') {
+        const body = await readJsonBody<{ playerName: string }>(req);
+        if (room.combatAlert && body?.playerName) {
+          if (!room.combatAlert.readyPlayers.includes(body.playerName)) {
+            room.combatAlert.readyPlayers.push(body.playerName);
+          }
+          room.updatedAt = Date.now();
+          broadcastCoopRoom(room);
+        }
+        return sendJson(res, 200, { ok: true, combatAlert: room.combatAlert });
+      }
     }
 
     // 6. Serve Built Static Frontend (dist/)

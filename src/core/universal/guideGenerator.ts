@@ -30,7 +30,7 @@ export interface ParsedGuideData {
   shareCode: string;
   generatedAt: string;
   starters: string[];
-  levelCaps: { leader: string; cap: number }[];
+  levelCaps: { leader: string; cap: number; hasMega?: boolean }[];
   appliedTweaks: string[];
   overviewLines: string[];
   evolutionChanges: EvolutionChangeEntry[];
@@ -342,6 +342,24 @@ export function parseGuideFromLog(
     if (s.abilitiesMode === 'random' && !s.abilitiesFollowMegas) qolSummary.push('Habilidades de Mega Evoluciones aleatorias independientes');
   }
 
+  // Subtle Mega-only boss hints (NEVER spoils trainer's main type or team!)
+  const trainerLines = sectionBuckets.get('TRPK')?.lines || [];
+  if (trainerLines.length > 0 && levelCaps.length > 0) {
+    const megaRegex = /@\s*[A-Za-z]+(?:ite(?:\s+[XY])?|Red Orb|Blue Orb)\b|\(Mega\)/i;
+    for (let i = 0; i < trainerLines.length; i++) {
+      const line = trainerLines[i];
+      if (!megaRegex.test(line)) continue;
+      // Look backward up to 8 lines for the trainer header matching one of our level cap leaders
+      const ctxWindow = trainerLines.slice(Math.max(0, i - 8), i + 1).join(' ').toLowerCase();
+      for (const cap of levelCaps) {
+        const leaderToken = cap.leader.split(/[(—-]/)[0].trim().toLowerCase();
+        if (leaderToken.length >= 3 && ctxWindow.includes(leaderToken)) {
+          (cap as { leader: string; cap: number; hasMega?: boolean }).hasMega = true;
+        }
+      }
+    }
+  }
+
   // Fallback: if no specific spoiler sections matched, include full log as a single spoiler section
   const spoilerSections: GuideSpoilerSection[] = [];
   if (starters.length > 0 && !sectionBuckets.has('SRPK')) {
@@ -581,7 +599,7 @@ function renderCaps() {
   }
   capsGrid.innerHTML = DATA.levelCaps.map((c, i) => \`
     <div class="cap-row \${doneCaps[i] ? 'done' : ''}" data-idx="\${i}">
-      <span>\${doneCaps[i] ? '✅' : '⬜'} \${c.leader}</span>
+      <span>\${doneCaps[i] ? '✅' : '⬜'} \${c.leader} \${c.hasMega ? '<span style="margin-left:6px;font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(217,70,239,.2);border:1px solid rgba(217,70,239,.45);color:#f0abfc;">🧬 Tiene Mega</span>' : ''}</span>
       <span class="cap-lv">Nv. \${c.cap}</span>
     </div>\`).join('');
   capsGrid.querySelectorAll('.cap-row').forEach(el => {

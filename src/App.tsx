@@ -390,6 +390,8 @@ export default function App() {
           <LockeTrackerTab
             activeCaps={effectiveLevelCaps}
             currentSeed={settings.seed}
+            lastSpoilerText={output?.spoilerText || ''}
+            serverOnline={Boolean(serverStatus?.online)}
             onSendTeamToShowdown={(team) => {
               setShowdownTeamFromTracker(team);
               setActiveTab('showdown');

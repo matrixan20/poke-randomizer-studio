@@ -1,50 +1,48 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Award,
   CheckCircle2,
   Download,
   Heart,
+  Image as ImageIcon,
   Link2,
   Plus,
+  Radio,
+  Shield,
   ShieldCheck,
   Skull,
   Swords,
   Trash2,
+  Trophy,
   Upload,
+  Users,
 } from 'lucide-react';
+import { renderHallOfFamePng } from '../core/universal/hallOfFameCanvas';
 import { LOCKE_GAME_PRESETS } from '../core/universal/lockeRoutes';
 import { parsePokemonSaveFile } from '../core/universal/saveParser';
-import { ShowdownMon, createEmptyMon } from '../core/universal/showdown';
+import {
+  ShowdownMon,
+  createEmptyMon,
+  parseSpoilerLogForShowdown,
+} from '../core/universal/showdown';
+import {
+  CoopCombatAlert,
+  DuelRecord,
+  EncounterStatus,
+  LinkedRouteEncounter,
+  SoulLinkRun,
+  applyChainDeath,
+  createSoulLinkRun,
+  migrateLegacyRun,
+  parseShowdownBattleLog,
+} from '../core/universal/soullink';
 import { InfoCallout } from './Controls';
-
-export type EncounterStatus = 'pending' | 'team' | 'box' | 'dead' | 'missed' | 'dupes';
-
-export interface RouteEncounter {
-  id: string;
-  route: string;
-  status: EncounterStatus;
-  species: string;
-  nickname: string;
-  level: number;
-  partnerSpecies: string; // For Dualocke / SoulLink
-}
-
-export interface LockeRun {
-  id: string;
-  name: string;
-  gameId: string;
-  dualocke: boolean;
-  seed: string;
-  createdAt: string;
-  encounters: RouteEncounter[];
-}
+import { TeamCoveragePanel } from './TeamCoveragePanel';
 
 const STORAGE_KEY = 'prs2_locke_runs_v1';
 
-const STATUS_META: Record<
-  EncounterStatus,
-  { label: string; color: string; short: string }
-> = {
+const STATUS_META: Record<EncounterStatus, { label: string; color: string; short: string }> = {
   pending: { label: 'Pendiente', color: 'border-slate-700 bg-slate-900 text-slate-400', short: 'Pendiente' },
   team: { label: 'En Equipo', color: 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200', short: 'Equipo' },
   box: { label: 'En PC', color: 'border-sky-500/50 bg-sky-500/15 text-sky-200', short: 'PC' },
@@ -53,58 +51,81 @@ const STATUS_META: Record<
   dupes: { label: 'Dupes', color: 'border-violet-500/40 bg-violet-500/10 text-violet-200', short: 'Dupes' },
 };
 
-function makeRunFromPreset(presetId: string, name: string, dualocke: boolean, seed: string): LockeRun {
-  const preset = LOCKE_GAME_PRESETS.find((g) => g.id === presetId) || LOCKE_GAME_PRESETS[0];
-  return {
-    id: Math.random().toString(36).slice(2, 10),
-    name: name.trim() || `${dualocke ? 'Dualocke' : 'Locke'} — ${preset.name.split('(')[0].trim()}`,
-    gameId: preset.id,
-    dualocke,
-    seed,
-    createdAt: new Date().toLocaleDateString('es-CL'),
-    encounters: preset.routes.map((route, i) => ({
-      id: `r_${i}_${Math.random().toString(36).slice(2, 6)}`,
-      route,
-      status: 'pending',
-      species: '',
-      nickname: '',
-      level: 5,
-      partnerSpecies: '',
-    })),
-  };
-}
-
-function loadRuns(defaultSeed: string): LockeRun[] {
+function loadRuns(defaultSeed: string): SoulLinkRun[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as LockeRun[];
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const migrated = parsed.map(migrateLegacyRun).filter(Boolean) as SoulLinkRun[];
+        if (migrated.length > 0) return migrated;
+      }
     }
   } catch {
-    // ignore corrupted storage
+    // ignore storage errors
   }
-  return [makeRunFromPreset('platinum', 'Mi Locke Principal', false, defaultSeed)];
+  return [
+    createSoulLinkRun({
+      presetId: 'platinum',
+      name: 'Dualocke Principal',
+      seed: defaultSeed,
+      playerNames: ['Matías', 'Pancho'],
+    }),
+  ];
 }
+
+type TrackerSubTab = 'routes' | 'coverage' | 'duels' | 'hof';
 
 export function LockeTrackerTab({
   activeCaps,
   currentSeed,
+  lastSpoilerText,
+  serverOnline,
   onSendTeamToShowdown,
 }: {
   activeCaps: { leader: string; cap: number }[];
   currentSeed: string;
+  lastSpoilerText: string;
+  serverOnline: boolean;
   onSendTeamToShowdown: (team: ShowdownMon[]) => void;
 }) {
-  const [runs, setRuns] = useState<LockeRun[]>(() => loadRuns(currentSeed));
+  const [subTab, setSubTab] = useState<TrackerSubTab>('routes');
+  const [runs, setRuns] = useState<SoulLinkRun[]>(() => loadRuns(currentSeed));
   const [activeRunId, setActiveRunId] = useState<string>(() => runs[0]?.id || '');
+
+  // Filters & creation form
   const [filter, setFilter] = useState<'all' | EncounterStatus>('all');
   const [search, setSearch] = useState('');
   const [customRoute, setCustomRoute] = useState('');
   const [newGameId, setNewGameId] = useState('platinum');
-  const [newRunDual, setNewRunDual] = useState(false);
+  const [newPlayerCount, setNewPlayerCount] = useState<1 | 2 | 3 | 4>(2);
+  const [newPlayerNames, setNewPlayerNames] = useState<string[]>(['Matías', 'Pancho', 'Jugador 3', 'Jugador 4']);
+  const [selectedPlayerIdx, setSelectedPlayerIdx] = useState(0);
   const [capIdx, setCapIdx] = useState(0);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  // Co-op real-time SSE room state
+  const [roomCode, setRoomCode] = useState<string>('');
+  const [joinInput, setJoinInput] = useState<string>('');
+  const [myCoopName, setMyCoopName] = useState<string>('Matías');
+  const [onlineCount, setOnlineCount] = useState<number>(0);
+  const [combatAlert, setCombatAlert] = useState<CoopCombatAlert | null>(null);
+  const [alertRouteInput, setAlertRouteInput] = useState<string>('');
+  const esRef = useRef<EventSource | null>(null);
+  const skipNextPushRef = useRef(false);
+
+  // Duels form state
+  const [duelLabel, setDuelLabel] = useState('Dual Medalla 1');
+  const [duelWinnerId, setDuelWinnerId] = useState('p1');
+  const [duelMvp, setDuelMvp] = useState('');
+  const [duelMvpKos, setDuelMvpKos] = useState(2);
+  const [duelNotes, setDuelNotes] = useState('');
+  const [replayPaste, setReplayPaste] = useState('');
+
+  // Hall of Fame PNG state
+  const [hofTitle, setHofTitle] = useState('');
+  const [hofPngUrl, setHofPngUrl] = useState<string | null>(null);
+  const [hofBusy, setHofBusy] = useState(false);
 
   useEffect(() => {
     try {
@@ -119,48 +140,253 @@ export function LockeTrackerTab({
     [runs, activeRunId]
   );
 
-  const currentCap = activeCaps[Math.min(capIdx, Math.max(0, activeCaps.length - 1))] || null;
+  const spoilerMap = useMemo(
+    () => parseSpoilerLogForShowdown(lastSpoilerText || ''),
+    [lastSpoilerText]
+  );
 
-  const updateRun = (updater: (r: LockeRun) => LockeRun) => {
-    setRuns((prev) => prev.map((r) => (r.id === activeRun.id ? updater(r) : r)));
+  const currentCap = activeCaps[Math.min(capIdx, Math.max(0, activeCaps.length - 1))] || null;
+  const activePlayer = activeRun.players[Math.min(selectedPlayerIdx, activeRun.players.length - 1)] || activeRun.players[0];
+
+  // Push state to Co-op Room whenever local activeRun changes (unless it came from SSE)
+  const pushCoopState = async (nextRun: SoulLinkRun) => {
+    if (!roomCode || !serverOnline || skipNextPushRef.current) return;
+    try {
+      await fetch(`/api/coop/${roomCode}/state`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ run: nextRun }),
+      });
+    } catch {
+      // ignore transient network errors
+    }
   };
 
-  const updateEncounter = (encId: string, patch: Partial<RouteEncounter>) => {
+  const updateRun = (updater: (r: SoulLinkRun) => SoulLinkRun) => {
+    setRuns((prev) =>
+      prev.map((r) => {
+        if (r.id !== activeRun.id) return r;
+        const next = updater(r);
+        void pushCoopState(next);
+        return next;
+      })
+    );
+  };
+
+  // Connect to Co-op SSE stream
+  const connectRoomStream = (code: string) => {
+    if (esRef.current) {
+      esRef.current.close();
+      esRef.current = null;
+    }
+    const clean = code.trim().toUpperCase();
+    const es = new EventSource(`/api/coop/${clean}/stream`);
+    es.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data) as {
+          code: string;
+          run: SoulLinkRun;
+          combatAlert: CoopCombatAlert | null;
+          onlineCount: number;
+        };
+        setOnlineCount(msg.onlineCount || 1);
+        setCombatAlert(msg.combatAlert || null);
+        if (msg.run) {
+          skipNextPushRef.current = true;
+          setRuns((prev) => {
+            const exists = prev.some((r) => r.id === msg.run.id);
+            return exists ? prev.map((r) => (r.id === msg.run.id ? msg.run : r)) : [msg.run, ...prev];
+          });
+          setActiveRunId(msg.run.id);
+          setTimeout(() => {
+            skipNextPushRef.current = false;
+          }, 50);
+        }
+      } catch {
+        // ignore parse errors
+      }
+    };
+    es.onerror = () => {
+      setFeedback('Conexión en vivo interrumpida; intentando reconectar...');
+    };
+    esRef.current = es;
+    setRoomCode(clean);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (esRef.current) esRef.current.close();
+    };
+  }, []);
+
+  const handleCreateCoopRoom = async () => {
+    try {
+      const resp = await fetch('/api/coop/rooms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ run: activeRun }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Error creando sala');
+      setMyCoopName(activePlayer.name);
+      connectRoomStream(data.code);
+      setFeedback(`¡Sala Co-op ${data.code} creada! Comparte este código con tu amigo en la misma red / Tailscale.`);
+    } catch (e) {
+      setFeedback(e instanceof Error ? e.message : 'No se pudo crear la sala Co-op');
+    }
+  };
+
+  const handleJoinCoopRoom = () => {
+    if (!joinInput.trim()) return;
+    setMyCoopName(activePlayer.name);
+    connectRoomStream(joinInput.trim().toUpperCase());
+    setFeedback(`Conectado a la sala ${joinInput.trim().toUpperCase()}.`);
+  };
+
+  const triggerCombatAlert = async (kind: 'route_trainer' | 'gym_boss' | 'duel') => {
+    const label =
+      alertRouteInput.trim() ||
+      (kind === 'gym_boss'
+        ? currentCap?.leader || 'Líder de Gimnasio'
+        : kind === 'duel'
+          ? duelLabel
+          : 'Entrenador en Ruta');
+    const localAlert: CoopCombatAlert = {
+      id: Math.random().toString(36).slice(2, 8),
+      triggeredBy: myCoopName || activePlayer.name,
+      routeOrBoss: label,
+      kind,
+      createdAt: Date.now(),
+      readyPlayers: [myCoopName || activePlayer.name],
+      active: true,
+    };
+    if (roomCode && serverOnline) {
+      await fetch(`/api/coop/${roomCode}/combat-alert`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          triggeredBy: localAlert.triggeredBy,
+          routeOrBoss: label,
+          kind,
+        }),
+      });
+    } else {
+      setCombatAlert(localAlert);
+    }
+    setAlertRouteInput('');
+  };
+
+  const markReadyForCombat = async (playerName: string) => {
+    if (roomCode && serverOnline) {
+      await fetch(`/api/coop/${roomCode}/ready`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ playerName }),
+      });
+    } else if (combatAlert) {
+      setCombatAlert({
+        ...combatAlert,
+        readyPlayers: combatAlert.readyPlayers.includes(playerName)
+          ? combatAlert.readyPlayers
+          : [...combatAlert.readyPlayers, playerName],
+      });
+    }
+  };
+
+  const clearCombatAlert = async () => {
+    if (roomCode && serverOnline) {
+      await fetch(`/api/coop/${roomCode}/combat-alert`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clear: true }),
+      });
+    } else {
+      setCombatAlert(null);
+    }
+  };
+
+  const updateEncounter = (encId: string, patch: Partial<LinkedRouteEncounter>) => {
     updateRun((r) => ({
       ...r,
       encounters: r.encounters.map((e) => (e.id === encId ? { ...e, ...patch } : e)),
     }));
   };
 
+  const updateSlot = (
+    encId: string,
+    playerId: string,
+    patch: Partial<{ species: string; nickname: string; level: number }>
+  ) => {
+    updateRun((r) => ({
+      ...r,
+      encounters: r.encounters.map((e) => {
+        if (e.id !== encId) return e;
+        return {
+          ...e,
+          slots: e.slots.map((s) => (s.playerId === playerId ? { ...s, ...patch } : s)),
+        };
+      }),
+    }));
+  };
+
+  const handleChainDeathClick = (encId: string, playerId: string) => {
+    const cause = combatAlert?.active ? combatAlert.routeOrBoss : 'combate';
+    updateRun((r) => applyChainDeath(r, encId, playerId, cause));
+    setFeedback(
+      activeRun.players.length > 1
+        ? '💀 Muerte en cadena aplicada: toda la pareja/trío vinculado de esa ruta pasó a Caído.'
+        : '💀 Pokémon marcado como Caído.'
+    );
+    setTimeout(() => setFeedback(null), 3500);
+  };
+
   const stats = useMemo(() => {
-    const list = activeRun?.encounters || [];
+    const list = activeRun.encounters;
     const team = list.filter((e) => e.status === 'team');
     const box = list.filter((e) => e.status === 'box');
     const dead = list.filter((e) => e.status === 'dead');
     const pending = list.filter((e) => e.status === 'pending');
-    const overCap = currentCap ? team.filter((e) => e.level > currentCap.cap) : [];
+    const overCap: { player: string; mon: string; level: number }[] = [];
+    if (currentCap) {
+      for (const enc of team) {
+        for (const sl of enc.slots) {
+          if (sl.species.trim() && sl.level > currentCap.cap) {
+            const pl = activeRun.players.find((p) => p.id === sl.playerId);
+            overCap.push({
+              player: pl?.name || sl.playerId,
+              mon: sl.nickname || sl.species,
+              level: sl.level,
+            });
+          }
+        }
+      }
+    }
     return { team, box, dead, pending, overCap };
   }, [activeRun, currentCap]);
 
   const visibleEncounters = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return (activeRun?.encounters || []).filter((e) => {
+    return activeRun.encounters.filter((e) => {
       if (filter !== 'all' && e.status !== filter) return false;
       if (!q) return true;
-      return (
-        e.route.toLowerCase().includes(q) ||
-        e.species.toLowerCase().includes(q) ||
-        e.nickname.toLowerCase().includes(q) ||
-        e.partnerSpecies.toLowerCase().includes(q)
+      if (e.route.toLowerCase().includes(q)) return true;
+      return e.slots.some(
+        (s) => s.species.toLowerCase().includes(q) || s.nickname.toLowerCase().includes(q)
       );
     });
   }, [activeRun, filter, search]);
 
   const handleCreateRun = () => {
-    const next = makeRunFromPreset(newGameId, '', newRunDual, currentSeed);
+    const names = newPlayerNames.slice(0, newPlayerCount);
+    const next = createSoulLinkRun({
+      presetId: newGameId,
+      seed: currentSeed,
+      playerNames: names,
+    });
     setRuns((prev) => [next, ...prev]);
     setActiveRunId(next.id);
-    setFeedback(`Nueva partida "${next.name}" creada.`);
+    setSelectedPlayerIdx(0);
+    setFeedback(`Nueva partida "${next.name}" creada (${next.players.length} jugador${next.players.length > 1 ? 'es' : ''}).`);
     setTimeout(() => setFeedback(null), 2500);
   };
 
@@ -175,17 +401,19 @@ export function LockeTrackerTab({
           id: `custom_${Date.now()}`,
           route: name,
           status: 'pending',
-          species: '',
-          nickname: '',
-          level: 5,
-          partnerSpecies: '',
+          slots: r.players.map((p) => ({
+            playerId: p.id,
+            species: '',
+            nickname: '',
+            level: 5,
+          })),
         },
       ],
     }));
     setCustomRoute('');
   };
 
-  const handleImportSavIntoTracker = async (file: File) => {
+  const handleImportSavForPlayer = async (file: File) => {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const parsed = parsePokemonSaveFile(bytes);
@@ -193,61 +421,149 @@ export function LockeTrackerTab({
         setFeedback('No se encontraron Pokémon activos en el equipo de ese .sav.');
         return;
       }
+      const targetPid = activePlayer.id;
       updateRun((r) => {
-        const nextEncs = r.encounters.map((e) => ({ ...e }));
+        const nextEncs = r.encounters.map((e) => ({
+          ...e,
+          slots: e.slots.map((s) => ({ ...s })),
+        }));
         for (const mon of parsed.party) {
-          // Try to match existing encounter by species or nickname
-          const existing = nextEncs.find(
-            (e) =>
-              (e.species && e.species.toLowerCase() === mon.species.toLowerCase()) ||
-              (mon.nickname && e.nickname && e.nickname.toLowerCase() === mon.nickname.toLowerCase())
+          const existing = nextEncs.find((e) =>
+            e.slots.some(
+              (s) =>
+                s.playerId === targetPid &&
+                ((s.species && s.species.toLowerCase() === mon.species.toLowerCase()) ||
+                  (mon.nickname && s.nickname && s.nickname.toLowerCase() === mon.nickname.toLowerCase()))
+            )
           );
           if (existing) {
             existing.status = 'team';
-            existing.level = mon.level;
-            if (!existing.species) existing.species = mon.species;
-            if (!existing.nickname && mon.nickname) existing.nickname = mon.nickname;
+            const sl = existing.slots.find((s) => s.playerId === targetPid);
+            if (sl) {
+              sl.species = mon.species;
+              if (mon.nickname) sl.nickname = mon.nickname;
+              sl.level = mon.level;
+              sl.ability = mon.ability;
+            }
           } else {
-            const firstPending = nextEncs.find((e) => e.status === 'pending');
-            if (firstPending) {
-              firstPending.status = 'team';
-              firstPending.species = mon.species;
-              firstPending.nickname = mon.nickname;
-              firstPending.level = mon.level;
+            const avail = nextEncs.find(
+              (e) =>
+                (e.status === 'team' || e.status === 'pending') &&
+                e.slots.some((s) => s.playerId === targetPid && !s.species.trim())
+            );
+            if (avail) {
+              avail.status = 'team';
+              const sl = avail.slots.find((s) => s.playerId === targetPid)!;
+              sl.species = mon.species;
+              sl.nickname = mon.nickname;
+              sl.level = mon.level;
+              sl.ability = mon.ability;
             } else {
               nextEncs.push({
                 id: `sav_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
                 route: `Importado (${parsed.gameLabel.split('—')[0].trim()})`,
                 status: 'team',
-                species: mon.species,
-                nickname: mon.nickname,
-                level: mon.level,
-                partnerSpecies: '',
+                slots: r.players.map((p) =>
+                  p.id === targetPid
+                    ? {
+                        playerId: p.id,
+                        species: mon.species,
+                        nickname: mon.nickname,
+                        level: mon.level,
+                        ability: mon.ability,
+                      }
+                    : { playerId: p.id, species: '', nickname: '', level: mon.level }
+                ),
               });
             }
           }
         }
         return { ...r, encounters: nextEncs };
       });
-      setFeedback(`¡Sincronizados ${parsed.party.length} Pokémon desde ${parsed.gameLabel}!`);
+      setFeedback(`¡Sincronizados ${parsed.party.length} Pokémon para ${activePlayer.name} desde ${parsed.gameLabel}!`);
       setTimeout(() => setFeedback(null), 3500);
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Error leyendo el archivo .sav');
     }
   };
 
-  const handleSendToShowdown = () => {
-    const mons = stats.team.slice(0, 6).map((e) => {
-      const m = createEmptyMon(e.species || 'Pikachu', e.level || 50);
-      m.nickname = e.nickname || '';
-      return m;
-    });
+  const handleSendPlayerTeamToShowdown = () => {
+    const mons = stats.team
+      .slice(0, 6)
+      .map((enc) => enc.slots.find((s) => s.playerId === activePlayer.id))
+      .filter((s): s is NonNullable<typeof s> => Boolean(s && s.species.trim()))
+      .map((s) => {
+        const m = createEmptyMon(s.species, s.level || 50);
+        m.nickname = s.nickname || '';
+        if (s.ability) m.ability = s.ability;
+        return m;
+      });
     if (mons.length === 0) {
-      setFeedback('Marca al menos 1 Pokémon como "En Equipo" para enviarlo a Showdown.');
+      setFeedback(`Marca al menos 1 Pokémon de ${activePlayer.name} en "En Equipo" para enviarlo a Showdown.`);
       setTimeout(() => setFeedback(null), 2500);
       return;
     }
     onSendTeamToShowdown(mons);
+  };
+
+  const handleParseShowdownReplay = (rawText: string) => {
+    const parsed = parseShowdownBattleLog(rawText);
+    if (!parsed.winner && parsed.turns === 0) {
+      setFeedback('No se detectaron líneas válidas de log/replay de Pokémon Showdown.');
+      return;
+    }
+    // Match winner name to one of our players if possible
+    const matchedPlayer = activeRun.players.find(
+      (p) => parsed.winner.toLowerCase().includes(p.name.toLowerCase()) || p.name.toLowerCase().includes(parsed.winner.toLowerCase())
+    );
+    if (matchedPlayer) setDuelWinnerId(matchedPlayer.id);
+    if (parsed.mvpSpecies) setDuelMvp(parsed.mvpSpecies);
+    if (parsed.mvpKos > 0) setDuelMvpKos(parsed.mvpKos);
+    setDuelNotes(
+      `Showdown (${parsed.turns} turnos): ${parsed.player1} vs ${parsed.player2} · Ganador: ${parsed.winner || '?'} · Bajas: ${parsed.fainted.length}`
+    );
+    setFeedback(`¡Replay de Showdown analizado! Ganador: ${parsed.winner || 'Detectado'} · MVP: ${parsed.mvpSpecies || 'N/A'} (${parsed.mvpKos} KOs). Pulsa "Guardar Combate".`);
+  };
+
+  const handleAddDuel = () => {
+    const winner = activeRun.players.find((p) => p.id === duelWinnerId) || activeRun.players[0];
+    const rec: DuelRecord = {
+      id: `duel_${Date.now()}`,
+      label: duelLabel.trim() || `Dual #${activeRun.duels.length + 1}`,
+      date: new Date().toLocaleDateString('es-CL'),
+      winnerPlayerId: winner.id,
+      winnerName: winner.name,
+      participants: activeRun.players.map((p) => p.name),
+      mvpSpecies: duelMvp.trim(),
+      mvpKos: duelMvpKos,
+      notes: duelNotes.trim(),
+    };
+    updateRun((r) => ({ ...r, duels: [rec, ...r.duels] }));
+    setDuelLabel(`Dual Medalla ${activeRun.duels.length + 2}`);
+    setDuelNotes('');
+    setReplayPaste('');
+    setFeedback(`⚔️ Combate "${rec.label}" registrado (Ganador: ${winner.name}).`);
+    setTimeout(() => setFeedback(null), 3000);
+  };
+
+  const handleRenderHof = async () => {
+    setHofBusy(true);
+    try {
+      const url = await renderHallOfFamePng(activeRun, hofTitle || activeRun.name);
+      setHofPngUrl(url);
+    } catch (e) {
+      setFeedback(e instanceof Error ? e.message : 'Error generando tarjeta Salón de la Fama');
+    } finally {
+      setHofBusy(false);
+    }
+  };
+
+  const handleDownloadHof = () => {
+    if (!hofPngUrl) return;
+    const a = document.createElement('a');
+    a.href = hofPngUrl;
+    a.download = `SalonDeLaFama_${activeRun.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.png`;
+    a.click();
   };
 
   const handleExportJson = () => {
@@ -255,15 +571,15 @@ export function LockeTrackerTab({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `LockeTracker_${activeRun.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`;
+    a.download = `SoulLink_${activeRun.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
   const handleImportJson = async (file: File) => {
     try {
-      const parsed = JSON.parse(await file.text()) as LockeRun;
-      if (!parsed || !Array.isArray(parsed.encounters)) throw new Error('Archivo JSON inválido.');
+      const parsed = migrateLegacyRun(JSON.parse(await file.text()));
+      if (!parsed) throw new Error('Archivo JSON inválido.');
       parsed.id = Math.random().toString(36).slice(2, 10);
       setRuns((prev) => [parsed, ...prev]);
       setActiveRunId(parsed.id);
@@ -273,6 +589,29 @@ export function LockeTrackerTab({
       setFeedback(e instanceof Error ? e.message : 'No se pudo importar el respaldo.');
     }
   };
+
+  // Team of currently selected player for Weakness Analyzer
+  const selectedPlayerTeam = useMemo(
+    () =>
+      stats.team
+        .map((e) => e.slots.find((s) => s.playerId === activePlayer.id))
+        .filter((s): s is NonNullable<typeof s> => Boolean(s && s.species.trim()))
+        .map((s) => ({
+          species: s.species,
+          nickname: s.nickname,
+          ability: s.ability || '',
+        })),
+    [stats.team, activePlayer.id]
+  );
+
+  const duelWinsByPlayer = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of activeRun.players) map.set(p.id, 0);
+    for (const d of activeRun.duels) {
+      map.set(d.winnerPlayerId, (map.get(d.winnerPlayerId) || 0) + 1);
+    }
+    return map;
+  }, [activeRun]);
 
   return (
     <div className="space-y-4">
@@ -284,9 +623,11 @@ export function LockeTrackerTab({
               <Heart className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-white">Tracker de Locke / Dualocke</h2>
+              <h2 className="text-base font-bold text-white">
+                Centro Locke · Dualocke · TriSoulLink ({activeRun.players.length}P)
+              </h2>
               <p className="text-xs text-slate-400">
-                Registra capturas por ruta, vivos, PC, caídos 💀 y alertas en vivo contra tu Level Cap. Se guarda automáticamente en tu dispositivo.
+                Vínculos reales con muerte en cadena, sincronización de combates en sala Co-op, debilidades, marcador de Duals y Salón de la Fama PNG.
               </p>
             </div>
           </div>
@@ -294,335 +635,827 @@ export function LockeTrackerTab({
           <div className="flex flex-wrap items-center gap-2">
             <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200">
               <Upload className="h-3.5 w-3.5" />
-              <span>Sincronizar .sav</span>
+              <span>.sav ({activePlayer.name})</span>
               <input
                 type="file"
                 accept=".sav,.dsv,*"
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
-                  if (f) handleImportSavIntoTracker(f);
+                  if (f) handleImportSavForPlayer(f);
                   e.target.value = '';
                 }}
               />
             </label>
             <button
               type="button"
-              onClick={handleSendToShowdown}
+              onClick={handleSendPlayerTeamToShowdown}
               className="inline-flex items-center gap-1.5 rounded-xl bg-fuchsia-600 hover:bg-fuchsia-500 px-3 py-2 text-xs font-bold text-white"
             >
               <Swords className="h-3.5 w-3.5" />
-              <span>Equipo → Showdown</span>
+              <span>Showdown</span>
             </button>
           </div>
         </div>
 
-        {/* Run Selector & New Run Bar */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
-          <div className="space-y-2">
-            <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Partida activa
-            </label>
+        {/* 4 Inner Sub-tabs */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 rounded-xl bg-slate-950 border border-slate-800 p-1">
+          {(
+            [
+              { id: 'routes', label: 'Rutas y Co-op', icon: <Link2 className="h-3.5 w-3.5" /> },
+              { id: 'coverage', label: 'Debilidades', icon: <Shield className="h-3.5 w-3.5" /> },
+              { id: 'duels', label: `Duals (${activeRun.duels.length})`, icon: <Swords className="h-3.5 w-3.5" /> },
+              { id: 'hof', label: 'Salón de la Fama', icon: <Award className="h-3.5 w-3.5" /> },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setSubTab(t.id)}
+              className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-bold transition-all ${
+                subTab === t.id
+                  ? 'bg-violet-500 text-white shadow'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
+              }`}
+            >
+              {t.icon}
+              <span>{t.label}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* LIVE COMBAT CHECK-IN BANNER (visible across all subtabs!) */}
+        {combatAlert && combatAlert.active && (
+          <div className="rounded-xl border-2 border-amber-400/70 bg-amber-500/15 p-3.5 space-y-2.5 animate-pulse">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-amber-100">
+                <AlertTriangle className="h-5 w-5 text-amber-300 shrink-0" />
+                <div>
+                  <div className="text-xs font-black uppercase tracking-wider text-amber-300">
+                    🚨 ¡Combate Sincronizado Activado por {combatAlert.triggeredBy}!
+                  </div>
+                  <div className="text-sm font-bold text-white">
+                    {combatAlert.routeOrBoss} — Todos entran al mismo combate a la par
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={clearCombatAlert}
+                className="rounded-lg border border-amber-400/40 bg-slate-950/70 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-slate-900"
+              >
+                Finalizar combate
+              </button>
+            </div>
             <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={activeRun.id}
-                onChange={(e) => setActiveRunId(e.target.value)}
-                className="flex-1 min-w-[180px] rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs font-semibold text-white outline-none"
-              >
-                {runs.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.name} ({r.dualocke ? 'Dualocke' : 'Locke'})
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => updateRun((r) => ({ ...r, dualocke: !r.dualocke }))}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-2 text-xs font-bold ${
-                  activeRun.dualocke
-                    ? 'border-fuchsia-500/60 bg-fuchsia-500/15 text-fuchsia-200'
-                    : 'border-slate-700 bg-slate-900 text-slate-400'
-                }`}
-                title="Activa columna de Pokémon vinculado del amigo (Dualocke / SoulLink)"
-              >
-                <Link2 className="h-3.5 w-3.5" />
-                <span>Dualocke</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleExportJson}
-                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-300 hover:text-white"
-                title="Exportar respaldo JSON"
-              >
-                <Download className="h-3.5 w-3.5" />
-              </button>
-              <label
-                className="cursor-pointer rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-300 hover:text-white"
-                title="Importar respaldo JSON"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                <input
-                  type="file"
-                  accept=".json"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleImportJson(f);
-                    e.target.value = '';
-                  }}
-                />
-              </label>
-              {runs.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const rest = runs.filter((r) => r.id !== activeRun.id);
-                    setRuns(rest);
-                    setActiveRunId(rest[0]?.id || '');
-                  }}
-                  className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-rose-300 hover:bg-rose-500/20"
-                  title="Eliminar partida"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+              {activeRun.players.map((p) => {
+                const isReady = combatAlert.readyPlayers.includes(p.name);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => markReadyForCombat(p.name)}
+                    className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${
+                      isReady
+                        ? 'border-emerald-400 bg-emerald-500/25 text-emerald-100'
+                        : 'border-slate-600 bg-slate-900 text-slate-300 hover:border-amber-400'
+                    }`}
+                  >
+                    {isReady ? `✅ ${p.name} Listo` : `⏳ Marcar ${p.name} Listo`}
+                  </button>
+                );
+              })}
+              {combatAlert.readyPlayers.length >= activeRun.players.length && (
+                <span className="text-xs font-extrabold text-emerald-300">
+                  🔥 ¡TODOS LISTOS! Peleen en paralelo (si cae uno, pulsa 💀 en su ruta).
+                </span>
               )}
             </div>
           </div>
-
-          <div className="space-y-2">
-            <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Crear nueva partida con rutas precargadas
-            </label>
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={newGameId}
-                onChange={(e) => setNewGameId(e.target.value)}
-                className="flex-1 min-w-[160px] rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white outline-none"
-              >
-                {LOCKE_GAME_PRESETS.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name}
-                  </option>
-                ))}
-              </select>
-              <label className="inline-flex items-center gap-1.5 text-xs text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={newRunDual}
-                  onChange={(e) => setNewRunDual(e.target.checked)}
-                />
-                <span>Dual</span>
-              </label>
-              <button
-                type="button"
-                onClick={handleCreateRun}
-                className="inline-flex items-center gap-1 rounded-lg bg-violet-600 hover:bg-violet-500 px-3 py-2 text-xs font-bold text-white"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>Nueva</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        )}
 
         {feedback && <InfoCallout tone="success">{feedback}</InfoCallout>}
 
-        {/* KPI Summary + Active Level Cap Validator */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3">
-            <div className="text-[11px] text-emerald-300 font-bold uppercase">Equipo Vivo</div>
-            <div className="text-xl font-black text-white">{stats.team.length} / 6</div>
-          </div>
-          <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-3">
-            <div className="text-[11px] text-sky-300 font-bold uppercase">En PC</div>
-            <div className="text-xl font-black text-white">{stats.box.length}</div>
-          </div>
-          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3">
-            <div className="text-[11px] text-rose-300 font-bold uppercase flex items-center gap-1">
-              <Skull className="h-3.5 w-3.5" /> Caídos
-            </div>
-            <div className="text-xl font-black text-white">{stats.dead.length}</div>
-          </div>
-          <div className="rounded-xl border border-slate-700 bg-slate-950/70 p-3">
-            <div className="text-[11px] text-slate-400 font-bold uppercase">Rutas Libres</div>
-            <div className="text-xl font-black text-white">{stats.pending.length}</div>
-          </div>
-          <div className="col-span-2 sm:col-span-1 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3">
-            <div className="text-[11px] text-amber-300 font-bold uppercase">Cap Actual</div>
-            {activeCaps.length > 0 ? (
-              <select
-                value={capIdx}
-                onChange={(e) => setCapIdx(Number(e.target.value))}
-                className="mt-1 w-full rounded bg-slate-950 border border-amber-500/40 px-1.5 py-1 text-xs font-bold text-amber-200 outline-none"
-              >
-                {activeCaps.map((c, i) => (
-                  <option key={i} value={i}>
-                    {c.leader}: Nv. {c.cap}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <div className="text-xs text-slate-400 mt-1">Sin caps cargados</div>
-            )}
-          </div>
-        </div>
+        {/* ============================================================
+            SUBTAB 1: ROUTES, LINKED PAIRS, CHAIN DEATH & CO-OP SYNC
+           ============================================================ */}
+        {subTab === 'routes' && (
+          <div className="space-y-4">
+            {/* Run Selector & Multi-Player Creator */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <div className="space-y-2">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Partida activa · Medallas: {activeRun.badgesEarned}
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={activeRun.id}
+                    onChange={(e) => {
+                      setActiveRunId(e.target.value);
+                      setSelectedPlayerIdx(0);
+                    }}
+                    className="flex-1 min-w-[170px] rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs font-semibold text-white outline-none"
+                  >
+                    {runs.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name} ({r.players.length}P)
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => updateRun((r) => ({ ...r, badgesEarned: Math.min(16, r.badgesEarned + 1) }))}
+                    className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-xs font-bold text-amber-200"
+                    title="Sumar medalla ganada"
+                  >
+                    +1 🏅
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportJson}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-300 hover:text-white"
+                    title="Exportar respaldo JSON"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                  </button>
+                  <label
+                    className="cursor-pointer rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-300 hover:text-white"
+                    title="Importar respaldo JSON"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <input
+                      type="file"
+                      accept=".json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleImportJson(f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {runs.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const rest = runs.filter((r) => r.id !== activeRun.id);
+                        setRuns(rest);
+                        setActiveRunId(rest[0]?.id || '');
+                      }}
+                      className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-rose-300 hover:bg-rose-500/20"
+                      title="Eliminar partida"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
 
-        {/* Automatic Level Cap Anti-Cheat Banner */}
-        {currentCap && stats.team.length > 0 && (
-          stats.overCap.length > 0 ? (
-            <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/50 bg-rose-500/15 p-3 text-xs text-rose-100">
-              <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
-              <div>
-                <strong>¡Alerta de Level Cap ({currentCap.leader} — máx. Nv. {currentCap.cap})!</strong>{' '}
-                Tienes {stats.overCap.length} Pokémon del equipo sobre el límite:{' '}
-                <span className="font-bold">
-                  {stats.overCap.map((m) => `${m.nickname || m.species || m.route} (Nv. ${m.level})`).join(', ')}
-                </span>
-                . Cámbialos al PC antes de entrar al combate.
+              <div className="space-y-2">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Nueva partida (Solo / Dualocke / TriSoulLink / 4P)
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={newGameId}
+                    onChange={(e) => setNewGameId(e.target.value)}
+                    className="flex-1 min-w-[140px] rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white outline-none"
+                  >
+                    {LOCKE_GAME_PRESETS.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={newPlayerCount}
+                    onChange={(e) => setNewPlayerCount(Number(e.target.value) as 1 | 2 | 3 | 4)}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs font-bold text-violet-200 outline-none"
+                  >
+                    <option value={1}>1P (Solo)</option>
+                    <option value={2}>2P (Dualocke)</option>
+                    <option value={3}>3P (TriSoulLink)</option>
+                    <option value={4}>4P (SquadLink)</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleCreateRun}
+                    className="inline-flex items-center gap-1 rounded-lg bg-violet-600 hover:bg-violet-500 px-3 py-1.5 text-xs font-bold text-white"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Crear</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {Array.from({ length: newPlayerCount }).map((_, idx) => (
+                    <input
+                      key={idx}
+                      value={newPlayerNames[idx]}
+                      onChange={(e) => {
+                        const copy = [...newPlayerNames];
+                        copy[idx] = e.target.value;
+                        setNewPlayerNames(copy);
+                      }}
+                      placeholder={`Jugador ${idx + 1}`}
+                      className="rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] text-white outline-none"
+                    />
+                  ))}
+                </div>
               </div>
             </div>
-          ) : (
-            <div className="flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
-              <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" />
-              <span>
-                Equipo legal para <strong>{currentCap.leader}</strong> (todos ≤ Nv. {currentCap.cap}).
-              </span>
-            </div>
-          )
-        )}
 
-        {/* Filter & Search Bar */}
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar ruta, Pokémon o mote..."
-            className="flex-1 min-w-[180px] rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-violet-400"
-          />
-          <div className="flex flex-wrap gap-1">
-            {(['all', 'pending', 'team', 'box', 'dead', 'missed'] as const).map((st) => (
-              <button
-                key={st}
-                type="button"
-                onClick={() => setFilter(st)}
-                className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold border ${
-                  filter === st
-                    ? 'border-violet-400 bg-violet-500/25 text-white'
-                    : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {st === 'all' ? 'Todas' : STATUS_META[st].short}
-              </button>
-            ))}
-          </div>
-        </div>
+            {/* CO-OP REAL-TIME SYNC & COMBAT CHECK-IN BAR */}
+            {activeRun.players.length >= 2 && (
+              <div className="rounded-xl border border-violet-500/35 bg-violet-500/5 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Radio className={`h-4 w-4 ${roomCode ? 'text-emerald-400' : 'text-violet-300'}`} />
+                    <span className="text-xs font-extrabold text-white">
+                      Sincronización Co-op &amp; Trampa de Entrenador (A la par)
+                    </span>
+                    {roomCode && (
+                      <span className="rounded-full bg-emerald-500/20 border border-emerald-500/40 px-2.5 py-0.5 text-[11px] font-mono font-bold text-emerald-200">
+                        Sala {roomCode} · {onlineCount} en línea
+                      </span>
+                    )}
+                  </div>
 
-        {/* Route Encounter List */}
-        <div className="space-y-2 max-h-[520px] overflow-auto pr-1">
-          {visibleEncounters.map((enc) => {
-            const isOverCap = currentCap && enc.status === 'team' && enc.level > currentCap.cap;
-            return (
-              <div
-                key={enc.id}
-                className={`grid grid-cols-1 sm:grid-cols-12 gap-2 items-center rounded-xl border p-2.5 ${
-                  isOverCap
-                    ? 'border-rose-500/60 bg-rose-950/25'
-                    : 'border-slate-800 bg-slate-950/65'
-                }`}
-              >
-                <div className="sm:col-span-3 flex items-center gap-1.5">
-                  {enc.status === 'team' && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />}
-                  {enc.status === 'dead' && <Skull className="h-3.5 w-3.5 text-rose-400 shrink-0" />}
-                  <span className="text-xs font-bold text-slate-200 truncate" title={enc.route}>
-                    {enc.route}
-                  </span>
+                  {serverOnline && !roomCode && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleCreateCoopRoom}
+                        className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1.5 text-[11px] font-bold text-white"
+                      >
+                        Crear Sala Live
+                      </button>
+                      <input
+                        value={joinInput}
+                        onChange={(e) => setJoinInput(e.target.value)}
+                        placeholder="Código SL-XXXX"
+                        className="w-28 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-mono text-white outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleJoinCoopRoom}
+                        className="rounded-lg border border-slate-600 bg-slate-900 hover:border-violet-400 px-2.5 py-1.5 text-[11px] font-bold text-slate-200"
+                      >
+                        Unirse
+                      </button>
+                    </div>
+                  )}
                 </div>
 
-                <div className="sm:col-span-2">
-                  <select
-                    value={enc.status}
-                    onChange={(e) => updateEncounter(enc.id, { status: e.target.value as EncounterStatus })}
-                    className={`w-full rounded-lg border px-2 py-1.5 text-[11px] font-bold outline-none ${STATUS_META[enc.status].color}`}
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={alertRouteInput}
+                    onChange={(e) => setAlertRouteInput(e.target.value)}
+                    placeholder="Ej: Ruta 205 (Entrenador) o Líder Gardenia..."
+                    className="flex-1 min-w-[200px] rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => triggerCombatAlert('route_trainer')}
+                    className="rounded-lg bg-amber-600 hover:bg-amber-500 px-3 py-1.5 text-xs font-bold text-white"
                   >
-                    {(Object.keys(STATUS_META) as EncounterStatus[]).map((k) => (
-                      <option key={k} value={k} className="bg-slate-950 text-slate-100">
-                        {STATUS_META[k].label}
+                    🚨 ¡Me comí un Trainer! (Esperar)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => triggerCombatAlert('gym_boss')}
+                    className="rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-1.5 text-xs font-bold text-white"
+                  >
+                    🏆 ¡Combate de Jefe!
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* KPI Summary + Active Level Cap */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3">
+                <div className="text-[11px] text-emerald-300 font-bold uppercase">Vínculos Equipo</div>
+                <div className="text-xl font-black text-white">{stats.team.length} / 6</div>
+              </div>
+              <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-3">
+                <div className="text-[11px] text-sky-300 font-bold uppercase">En PC</div>
+                <div className="text-xl font-black text-white">{stats.box.length}</div>
+              </div>
+              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3">
+                <div className="text-[11px] text-rose-300 font-bold uppercase flex items-center gap-1">
+                  <Skull className="h-3.5 w-3.5" /> Caídos
+                </div>
+                <div className="text-xl font-black text-white">{stats.dead.length}</div>
+              </div>
+              <div className="rounded-xl border border-slate-700 bg-slate-950/70 p-3">
+                <div className="text-[11px] text-slate-400 font-bold uppercase">Rutas Libres</div>
+                <div className="text-xl font-black text-white">{stats.pending.length}</div>
+              </div>
+              <div className="col-span-2 sm:col-span-1 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3">
+                <div className="text-[11px] text-amber-300 font-bold uppercase">Cap Actual</div>
+                {activeCaps.length > 0 ? (
+                  <select
+                    value={capIdx}
+                    onChange={(e) => setCapIdx(Number(e.target.value))}
+                    className="mt-1 w-full rounded bg-slate-950 border border-amber-500/40 px-1.5 py-1 text-xs font-bold text-amber-200 outline-none"
+                  >
+                    {activeCaps.map((c, i) => (
+                      <option key={i} value={i}>
+                        {c.leader}: Nv. {c.cap}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="text-xs text-slate-400 mt-1">Sin caps</div>
+                )}
+              </div>
+            </div>
+
+            {/* Active Player Selector (for .sav sync & Showdown handoff) */}
+            {activeRun.players.length > 1 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-slate-400 font-bold flex items-center gap-1">
+                  <Users className="h-3.5 w-3.5" /> Jugador activo para .sav / Showdown:
+                </span>
+                {activeRun.players.map((p, idx) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedPlayerIdx(idx);
+                      setMyCoopName(p.name);
+                    }}
+                    style={{
+                      borderColor: selectedPlayerIdx === idx ? p.color : undefined,
+                    }}
+                    className={`rounded-lg border px-2.5 py-1 font-bold ${
+                      selectedPlayerIdx === idx
+                        ? 'bg-slate-800 text-white'
+                        : 'border-slate-800 bg-slate-950 text-slate-400'
+                    }`}
+                  >
+                    ● {p.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Level Cap Anti-Cheat Banner */}
+            {currentCap && stats.team.length > 0 && (
+              stats.overCap.length > 0 ? (
+                <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/50 bg-rose-500/15 p-3 text-xs text-rose-100">
+                  <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+                  <div>
+                    <strong>¡Alerta de Level Cap ({currentCap.leader} — máx. Nv. {currentCap.cap})!</strong>{' '}
+                    Sobre el límite:{' '}
+                    <span className="font-bold">
+                      {stats.overCap.map((o) => `${o.mon} [${o.player}] Nv.${o.level}`).join(', ')}
+                    </span>
+                    .
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                  <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" />
+                  <span>
+                    Todos los equipos vinculados son legales para <strong>{currentCap.leader}</strong> (≤ Nv. {currentCap.cap}).
+                  </span>
+                </div>
+              )
+            )}
+
+            {/* Filter & Search Bar */}
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar ruta, Pokémon o mote..."
+                className="flex-1 min-w-[180px] rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-violet-400"
+              />
+              <div className="flex flex-wrap gap-1">
+                {(['all', 'pending', 'team', 'box', 'dead', 'missed'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setFilter(st)}
+                    className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold border ${
+                      filter === st
+                        ? 'border-violet-400 bg-violet-500/25 text-white'
+                        : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {st === 'all' ? 'Todas' : STATUS_META[st].short}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Linked Route Encounter Cards */}
+            <div className="space-y-2.5 max-h-[540px] overflow-auto pr-1">
+              {visibleEncounters.map((enc) => {
+                const anyOverCap =
+                  currentCap &&
+                  enc.status === 'team' &&
+                  enc.slots.some((s) => s.species.trim() && s.level > currentCap.cap);
+                return (
+                  <div
+                    key={enc.id}
+                    className={`rounded-xl border p-3 space-y-2 ${
+                      anyOverCap
+                        ? 'border-rose-500/60 bg-rose-950/25'
+                        : enc.status === 'dead'
+                          ? 'border-rose-900/50 bg-slate-950/50 opacity-80'
+                          : 'border-slate-800 bg-slate-950/65'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {enc.status === 'team' && <CheckCircle2 className="h-4 w-4 text-emerald-400" />}
+                        {enc.status === 'dead' && <Skull className="h-4 w-4 text-rose-400" />}
+                        <span className="text-xs font-extrabold text-white">{enc.route}</span>
+                        {activeRun.players.length > 1 && (
+                          <span className="text-[10px] rounded-full bg-fuchsia-500/15 border border-fuchsia-500/30 px-2 py-0.5 text-fuchsia-200 font-bold">
+                            🔗 Vínculo {activeRun.players.length}P
+                          </span>
+                        )}
+                      </div>
+
+                      <select
+                        value={enc.status}
+                        onChange={(e) =>
+                          updateEncounter(enc.id, { status: e.target.value as EncounterStatus })
+                        }
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold outline-none ${STATUS_META[enc.status].color}`}
+                      >
+                        {(Object.keys(STATUS_META) as EncounterStatus[]).map((k) => (
+                          <option key={k} value={k} className="bg-slate-950 text-slate-100">
+                            {STATUS_META[k].label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Per-player linked slots */}
+                    <div
+                      className={`grid gap-2 ${
+                        activeRun.players.length === 1
+                          ? 'grid-cols-1'
+                          : activeRun.players.length === 2
+                            ? 'grid-cols-1 md:grid-cols-2'
+                            : 'grid-cols-1 md:grid-cols-3'
+                      }`}
+                    >
+                      {activeRun.players.map((pl) => {
+                        const slot = enc.slots.find((s) => s.playerId === pl.id) || {
+                          playerId: pl.id,
+                          species: '',
+                          nickname: '',
+                          level: 5,
+                        };
+                        const slotOverCap = currentCap && enc.status === 'team' && slot.level > currentCap.cap;
+                        return (
+                          <div
+                            key={pl.id}
+                            className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-900/70 p-2"
+                          >
+                            <span
+                              style={{ color: pl.color }}
+                              className="text-[10px] font-extrabold uppercase min-w-[54px] truncate"
+                            >
+                              ● {pl.name}
+                            </span>
+                            <input
+                              value={slot.species}
+                              onChange={(e) => updateSlot(enc.id, pl.id, { species: e.target.value })}
+                              placeholder="Pokémon"
+                              className="flex-1 min-w-[95px] rounded border border-slate-800 bg-slate-950 px-2 py-1 text-xs text-white outline-none focus:border-violet-400"
+                            />
+                            <input
+                              value={slot.nickname}
+                              onChange={(e) => updateSlot(enc.id, pl.id, { nickname: e.target.value })}
+                              placeholder="Mote"
+                              className="w-24 rounded border border-slate-800 bg-slate-950 px-2 py-1 text-xs text-slate-300 outline-none focus:border-violet-400"
+                            />
+                            <input
+                              type="number"
+                              min={1}
+                              max={100}
+                              value={slot.level}
+                              onChange={(e) =>
+                                updateSlot(enc.id, pl.id, {
+                                  level: Math.max(1, Math.min(100, Number(e.target.value) || 1)),
+                                })
+                              }
+                              className={`w-14 rounded border px-1.5 py-1 text-xs font-bold text-center outline-none ${
+                                slotOverCap
+                                  ? 'border-rose-500 bg-rose-950/60 text-rose-200'
+                                  : 'border-slate-800 bg-slate-950 text-amber-200'
+                              }`}
+                              title="Nivel"
+                            />
+                            {enc.status !== 'dead' && slot.species.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => handleChainDeathClick(enc.id, pl.id)}
+                                className="rounded bg-rose-500/15 border border-rose-500/40 hover:bg-rose-500/30 px-2 py-1 text-[11px] font-bold text-rose-200"
+                                title={
+                                  activeRun.players.length > 1
+                                    ? 'Marcar caído → Muerte en cadena automática para todo el vínculo'
+                                    : 'Marcar Pokémon caído'
+                                }
+                              >
+                                💀
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {enc.deathNote && (
+                      <div className="text-[11px] text-rose-300 italic pl-1">💀 {enc.deathNote}</div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Add custom route */}
+            <div className="flex gap-2 pt-2 border-t border-slate-800">
+              <input
+                value={customRoute}
+                onChange={(e) => setCustomRoute(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleAddCustomRoute()}
+                placeholder="Añadir ruta o regalo extra (ej. Huevo Togepi, Fósil)..."
+                className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-violet-400"
+              />
+              <button
+                type="button"
+                onClick={handleAddCustomRoute}
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-900 hover:border-violet-400 px-3 py-2 text-xs font-bold text-slate-200"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Añadir Ruta</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================
+            SUBTAB 2: TEAM WEAKNESS & COVERAGE ANALYZER
+           ============================================================ */}
+        {subTab === 'coverage' && (
+          <div className="space-y-3">
+            {activeRun.players.length > 1 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-slate-400 font-bold">Analizar equipo de:</span>
+                {activeRun.players.map((p, idx) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setSelectedPlayerIdx(idx)}
+                    style={{ borderColor: selectedPlayerIdx === idx ? p.color : undefined }}
+                    className={`rounded-lg border px-3 py-1.5 font-bold ${
+                      selectedPlayerIdx === idx
+                        ? 'bg-slate-800 text-white'
+                        : 'border-slate-800 bg-slate-950 text-slate-400'
+                    }`}
+                  >
+                    ● {p.name}
+                  </button>
+                ))}
+              </div>
+            )}
+            <TeamCoveragePanel
+              title={`Analizador de Debilidades — Equipo de ${activePlayer.name}`}
+              team={selectedPlayerTeam}
+              spoilerMap={spoilerMap}
+            />
+          </div>
+        )}
+
+        {/* ============================================================
+            SUBTAB 3: DUALS SCOREBOARD & SHOWDOWN REPLAY IMPORTER
+           ============================================================ */}
+        {subTab === 'duels' && (
+          <div className="space-y-4">
+            {/* Live Scoreboard */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {activeRun.players.map((p) => (
+                <div
+                  key={p.id}
+                  style={{ borderColor: `${p.color}66` }}
+                  className="rounded-xl border bg-slate-950/80 p-3 text-center"
+                >
+                  <div style={{ color: p.color }} className="text-xs font-extrabold uppercase">
+                    {p.name}
+                  </div>
+                  <div className="text-2xl font-black text-white mt-0.5">
+                    {duelWinsByPlayer.get(p.id) || 0}
+                  </div>
+                  <div className="text-[10px] text-slate-400">Victorias Dual</div>
+                </div>
+              ))}
+            </div>
+
+            {/* Import Showdown Replay (.html or pasted log) */}
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-white">Registrar Combate Dual / Importar Replay de Showdown</h3>
+                  <p className="text-xs text-slate-400">
+                    Sube un replay descargado de Pokémon Showdown (<code>.html</code>) o pega el log de batalla para detectar automáticamente ganador y MVP, o regístralo a mano.
+                  </p>
+                </div>
+                <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-fuchsia-500/40 bg-fuchsia-500/15 hover:bg-fuchsia-500/25 px-3 py-2 text-xs font-bold text-fuchsia-200">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Cargar Replay Showdown (.html/.txt)</span>
+                  <input
+                    type="file"
+                    accept=".html,.htm,.txt,.log"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      handleParseShowdownReplay(await f.text());
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  value={replayPaste}
+                  onChange={(e) => setReplayPaste(e.target.value)}
+                  placeholder="O pega aquí el texto del battle log de Showdown (|player|...|win|...)..."
+                  className="flex-1 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs text-white outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleParseShowdownReplay(replayPaste)}
+                  className="rounded-lg border border-violet-500/40 bg-violet-500/20 px-3 py-1.5 text-xs font-bold text-violet-200"
+                >
+                  Analizar Log
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-800">
+                <div>
+                  <label className="text-[10px] text-slate-400 uppercase font-bold">Nombre del Combate</label>
+                  <input
+                    value={duelLabel}
+                    onChange={(e) => setDuelLabel(e.target.value)}
+                    className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-slate-400 uppercase font-bold">Ganador</label>
+                  <select
+                    value={duelWinnerId}
+                    onChange={(e) => setDuelWinnerId(e.target.value)}
+                    className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                  >
+                    {activeRun.players.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
                       </option>
                     ))}
                   </select>
                 </div>
-
-                <div className={activeRun.dualocke ? 'sm:col-span-2' : 'sm:col-span-3'}>
+                <div>
+                  <label className="text-[10px] text-slate-400 uppercase font-bold">Pokémon MVP</label>
                   <input
-                    value={enc.species}
-                    onChange={(e) => updateEncounter(enc.id, { species: e.target.value })}
-                    placeholder="Pokémon (ej. Garchomp)"
-                    className="w-full rounded-lg border border-slate-800 bg-slate-900 px-2 py-1.5 text-xs text-white outline-none focus:border-violet-400"
+                    value={duelMvp}
+                    onChange={(e) => setDuelMvp(e.target.value)}
+                    placeholder="Ej. Garchomp"
+                    className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
                   />
                 </div>
-
-                <div className="sm:col-span-2">
-                  <input
-                    value={enc.nickname}
-                    onChange={(e) => updateEncounter(enc.id, { nickname: e.target.value })}
-                    placeholder="Mote"
-                    className="w-full rounded-lg border border-slate-800 bg-slate-900 px-2 py-1.5 text-xs text-slate-200 outline-none focus:border-violet-400"
-                  />
-                </div>
-
-                {activeRun.dualocke && (
-                  <div className="sm:col-span-2">
-                    <input
-                      value={enc.partnerSpecies}
-                      onChange={(e) => updateEncounter(enc.id, { partnerSpecies: e.target.value })}
-                      placeholder="Vínculo amigo"
-                      className="w-full rounded-lg border border-fuchsia-500/30 bg-slate-900 px-2 py-1.5 text-xs text-fuchsia-200 outline-none focus:border-fuchsia-400"
-                    />
-                  </div>
-                )}
-
-                <div className={activeRun.dualocke ? 'sm:col-span-1' : 'sm:col-span-2 flex items-center gap-1'}>
+                <div>
+                  <label className="text-[10px] text-slate-400 uppercase font-bold">KOs del MVP</label>
                   <input
                     type="number"
-                    min={1}
-                    max={100}
-                    value={enc.level}
-                    onChange={(e) =>
-                      updateEncounter(enc.id, {
-                        level: Math.max(1, Math.min(100, Number(e.target.value) || 1)),
-                      })
-                    }
-                    className={`w-full rounded-lg border px-2 py-1.5 text-xs font-bold text-center outline-none ${
-                      isOverCap
-                        ? 'border-rose-500 bg-rose-950/60 text-rose-200'
-                        : 'border-slate-800 bg-slate-900 text-amber-200'
-                    }`}
-                    title="Nivel actual"
+                    min={0}
+                    max={6}
+                    value={duelMvpKos}
+                    onChange={(e) => setDuelMvpKos(Number(e.target.value) || 0)}
+                    className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
                   />
                 </div>
               </div>
-            );
-          })}
-        </div>
 
-        {/* Add custom route */}
-        <div className="flex gap-2 pt-2 border-t border-slate-800">
-          <input
-            value={customRoute}
-            onChange={(e) => setCustomRoute(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && handleAddCustomRoute()}
-            placeholder="Añadir ruta o regalo extra (ej. Huevo Togepi, Fósil)..."
-            className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-violet-400"
-          />
-          <button
-            type="button"
-            onClick={handleAddCustomRoute}
-            className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-900 hover:border-violet-400 px-3 py-2 text-xs font-bold text-slate-200"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Añadir Ruta</span>
-          </button>
-        </div>
+              <div className="flex gap-2">
+                <input
+                  value={duelNotes}
+                  onChange={(e) => setDuelNotes(e.target.value)}
+                  placeholder="Notas del combate (opcional)..."
+                  className="flex-1 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs text-slate-200"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddDuel}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-xs font-extrabold text-white"
+                >
+                  <Trophy className="h-3.5 w-3.5" />
+                  <span>Guardar Combate</span>
+                </button>
+              </div>
+            </div>
+
+            {/* History list */}
+            <div className="space-y-2">
+              {activeRun.duels.length === 0 ? (
+                <div className="text-center py-6 text-xs text-slate-500">
+                  Aún no hay combates registrados. Los resultados que guardes aparecerán automáticamente en tu Tarjeta del Salón de la Fama.
+                </div>
+              ) : (
+                activeRun.duels.map((d) => (
+                  <div
+                    key={d.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3.5 py-2.5 text-xs"
+                  >
+                    <div>
+                      <span className="font-extrabold text-white">{d.label}</span>
+                      <span className="mx-2 text-slate-600">·</span>
+                      <span className="text-emerald-300 font-bold">🏆 {d.winnerName}</span>
+                      {d.mvpSpecies && (
+                        <>
+                          <span className="mx-2 text-slate-600">·</span>
+                          <span className="text-amber-300 font-semibold">
+                            ⭐ MVP: {d.mvpSpecies} ({d.mvpKos} KOs)
+                          </span>
+                        </>
+                      )}
+                      {d.notes && <div className="text-[11px] text-slate-400 mt-0.5">{d.notes}</div>}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => updateRun((r) => ({ ...r, duels: r.duels.filter((x) => x.id !== d.id) }))}
+                      className="text-slate-500 hover:text-rose-400 p-1"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ============================================================
+            SUBTAB 4: HALL OF FAME HD PNG CARD GENERATOR
+           ============================================================ */}
+        {subTab === 'hof' && (
+          <div className="space-y-4">
+            <InfoCallout>
+              Genera una <strong>Tarjeta del Salón de la Fama en PNG HD (1600px)</strong> adaptada automáticamente a tu modalidad:
+              <strong> Solo (1P)</strong>, <strong>Dualocke (2P con parejas vinculadas + marcador de Duals + MVP)</strong> o{' '}
+              <strong>TriSoulLink / Squad (3–4P)</strong>. Lista para mandar por WhatsApp o Discord.
+            </InfoCallout>
+
+            <div className="flex flex-wrap items-end gap-2.5">
+              <div className="flex-1 min-w-[200px]">
+                <label className="text-[11px] font-bold uppercase text-slate-400">Título de la Tarjeta</label>
+                <input
+                  value={hofTitle}
+                  onChange={(e) => setHofTitle(e.target.value)}
+                  placeholder={activeRun.name}
+                  className="w-full mt-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-violet-400"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={hofBusy}
+                onClick={handleRenderHof}
+                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-fuchsia-600 hover:brightness-110 px-4 py-2.5 text-xs font-extrabold text-white shadow-lg"
+              >
+                <ImageIcon className="h-4 w-4" />
+                <span>{hofBusy ? 'Renderizando sprites...' : 'Generar Tarjeta HD'}</span>
+              </button>
+              {hofPngUrl && (
+                <button
+                  type="button"
+                  onClick={handleDownloadHof}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 py-2.5 text-xs font-extrabold text-slate-950"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>Descargar PNG</span>
+                </button>
+              )}
+            </div>
+
+            {hofPngUrl && (
+              <div className="rounded-2xl border border-amber-500/30 bg-slate-950 p-2 overflow-hidden">
+                <img
+                  src={hofPngUrl}
+                  alt="Tarjeta Salón de la Fama"
+                  className="w-full h-auto rounded-xl shadow-2xl"
+                />
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

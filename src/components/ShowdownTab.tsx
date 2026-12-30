@@ -9,6 +9,7 @@ import {
   parseSpoilerLogForShowdown,
 } from '../core/universal/showdown';
 import { InfoCallout } from './Controls';
+import { TeamCoveragePanel } from './TeamCoveragePanel';
 
 export function ShowdownTab({
   lastSpoilerText,
@@ -330,6 +331,18 @@ export function ShowdownTab({
             {pasteOutput || '// Añade al menos un Pokémon o importa tu .sav arriba'}
           </pre>
         </div>
+
+        {/* Live Team Weakness & Offensive Move Coverage Analyzer */}
+        <TeamCoveragePanel
+          title="Analizador de Debilidades y Cobertura Ofensiva (Showdown / .sav)"
+          team={team.map((m) => ({
+            species: m.species,
+            nickname: m.nickname,
+            ability: m.ability,
+            moves: m.moves,
+          }))}
+          spoilerMap={spoilerMap}
+        />
       </div>
     </div>
   );
