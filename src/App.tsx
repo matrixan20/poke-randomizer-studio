@@ -9,6 +9,7 @@ import {
   FileText,
   Flame,
   Heart,
+  HelpCircle,
   Layers,
   Palette,
   RefreshCw,
@@ -34,6 +35,7 @@ import {
   SliderRow,
   ToggleRow,
 } from './components/Controls';
+import { HelpCenterModal } from './components/HelpCenterModal';
 import { LevelCapsTab } from './components/LevelCapsTab';
 import { LockeTrackerTab } from './components/LockeTrackerTab';
 import { PatcherTab } from './components/PatcherTab';
@@ -88,6 +90,7 @@ interface UnifiedOutput {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<MainTab>('randomizer');
+  const [helpOpen, setHelpOpen] = useState(false);
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
   const [showdownTeamFromTracker, setShowdownTeamFromTracker] = useState<ShowdownMon[] | null>(null);
   const [joinedRoomBanner, setJoinedRoomBanner] = useState<string | null>(null);
@@ -586,18 +589,30 @@ export default function App() {
               </div>
             </div>
 
-            {isServerUniversal ? (
-              <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
-                <Wifi className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Motor Universal Gen 1–7</span>
-                <span className="sm:hidden">Gen 1–7</span>
-              </span>
-            ) : (
-              <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 border border-amber-500/35 px-2.5 py-1 text-[11px] font-bold text-amber-300">
-                <WifiOff className="h-3.5 w-3.5" />
-                <span>Offline DS</span>
-              </span>
-            )}
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setHelpOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/45 bg-violet-500/15 hover:bg-violet-500/25 px-2.5 py-1 text-[11px] font-extrabold text-violet-200 transition-colors"
+                title="Abrir Manual y Guía paso a paso"
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+                <span>Ayuda</span>
+              </button>
+
+              {isServerUniversal ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
+                  <Wifi className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Motor Universal Gen 1–7</span>
+                  <span className="sm:hidden">Gen 1–7</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 border border-amber-500/35 px-2.5 py-1 text-[11px] font-bold text-amber-300">
+                  <WifiOff className="h-3.5 w-3.5" />
+                  <span>Offline DS</span>
+                </span>
+              )}
+            </div>
           </div>
 
           {/* 6 Navigation Tabs */}
@@ -2018,6 +2033,11 @@ export default function App() {
           </div>
         </div>
       )}
+      <HelpCenterModal
+        open={helpOpen}
+        activeTab={activeTab}
+        onClose={() => setHelpOpen(false)}
+      />
     </div>
   );
 }
