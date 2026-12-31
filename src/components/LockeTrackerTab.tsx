@@ -25,7 +25,7 @@ import {
   Users,
 } from 'lucide-react';
 import { renderFallenMemorialPng, renderHallOfFamePng } from '../core/universal/hallOfFameCanvas';
-import { LOCKE_GAME_PRESETS } from '../core/universal/lockeRoutes';
+import { LOCKE_GAME_PRESETS, isEventEncounter } from '../core/universal/lockeRoutes';
 import { parsePokemonSaveFile } from '../core/universal/saveParser';
 import {
   ShowdownMon,
@@ -51,6 +51,7 @@ import {
   parseShowdownBattleLog,
   shuffleSoulDualTeams,
   syncLivePartyIntoRun,
+  syncPresetRoutesIntoRun,
 } from '../core/universal/soullink';
 import { InfoCallout } from './Controls';
 import { LiveSaveSyncPanel } from './LiveSaveSyncPanel';
@@ -120,7 +121,7 @@ export function LockeTrackerTab({
   const [activeRunId, setActiveRunId] = useState<string>(() => runs[0]?.id || '');
 
   // Filters & creation form
-  const [filter, setFilter] = useState<'all' | EncounterStatus>('all');
+  const [filter, setFilter] = useState<'all' | 'routes' | 'events' | EncounterStatus>('all');
   const [search, setSearch] = useState('');
   const [customRoute, setCustomRoute] = useState('');
   const [newGameId, setNewGameId] = useState('platinum');
@@ -667,10 +668,29 @@ export function LockeTrackerTab({
     return { team, box, dead, pending, overCap };
   }, [activeRun, currentCap]);
 
+  const missingPresetCount = useMemo(() => {
+    const preset = LOCKE_GAME_PRESETS.find((g) => g.id === activeRun.gameId);
+    if (!preset) return 0;
+    const have = new Set(
+      activeRun.encounters.map((e) => {
+        if (/^Inicial \(Ruta 101\)$/i.test(e.route) && (activeRun.gameId === 'oras' || activeRun.gameId === 'emerald')) {
+          return 'inicial (villa raíz)';
+        }
+        if (/^Isla del Sur \(Lati@s\)$/i.test(e.route) && activeRun.gameId === 'oras') {
+          return 'evento · isla del sur (lati@s)';
+        }
+        return e.route.trim().toLowerCase();
+      })
+    );
+    return preset.routes.filter((r) => !have.has(r.trim().toLowerCase())).length;
+  }, [activeRun]);
+
   const visibleEncounters = useMemo(() => {
     const q = search.trim().toLowerCase();
     return activeRun.encounters.filter((e) => {
-      if (filter !== 'all' && e.status !== filter) return false;
+      if (filter === 'routes' && isEventEncounter(e.route, e.kind)) return false;
+      if (filter === 'events' && !isEventEncounter(e.route, e.kind)) return false;
+      if (filter !== 'all' && filter !== 'routes' && filter !== 'events' && e.status !== filter) return false;
       if (!q) return true;
       if (e.route.toLowerCase().includes(q)) return true;
       return e.slots.some(
@@ -697,9 +717,11 @@ export function LockeTrackerTab({
     setTimeout(() => setFeedback(null), 2500);
   };
 
-  const handleAddCustomRoute = () => {
-    const name = customRoute.trim();
-    if (!name) return;
+  const handleAddCustomRoute = (kind: 'route' | 'event' = 'route') => {
+    const raw = customRoute.trim();
+    if (!raw) return;
+    const name =
+      kind === 'event' && !isEventEncounter(raw) ? `Evento · ${raw}` : raw;
     updateRun((r) => ({
       ...r,
       encounters: [
@@ -707,6 +729,7 @@ export function LockeTrackerTab({
         {
           id: `custom_${Date.now()}`,
           route: name,
+          kind,
           status: 'pending',
           slots: r.players.map((p) => ({
             playerId: p.id,
@@ -720,6 +743,21 @@ export function LockeTrackerTab({
     setCustomRoute('');
   };
 
+  const handleSyncPresetRoutes = () => {
+    let added = 0;
+    updateRun((r) => {
+      const res = syncPresetRoutesIntoRun(r);
+      added = res.addedCount;
+      return res.run;
+    });
+    setFeedback(
+      added > 0
+        ? `¡Listo! Se añadieron ${added} rutas y eventos separados (Inicial, Ruta 101, Kecleon, Lati@s, regalos...) sin perder tus capturas.`
+        : 'Tus rutas y eventos ya están actualizados.'
+    );
+    setTimeout(() => setFeedback(null), 4000);
+  };
+
   const handleImportSavForPlayer = async (file: File) => {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -729,64 +767,20 @@ export function LockeTrackerTab({
         return;
       }
       const targetPid = activePlayer.id;
-      updateRun((r) => {
-        const nextEncs = r.encounters.map((e) => ({
-          ...e,
-          slots: e.slots.map((s) => ({ ...s })),
-        }));
-        for (const mon of parsed.party) {
-          const existing = nextEncs.find((e) =>
-            e.slots.some(
-              (s) =>
-                s.playerId === targetPid &&
-                ((s.species && s.species.toLowerCase() === mon.species.toLowerCase()) ||
-                  (mon.nickname && s.nickname && s.nickname.toLowerCase() === mon.nickname.toLowerCase()))
-            )
-          );
-          if (existing) {
-            existing.status = 'team';
-            const sl = existing.slots.find((s) => s.playerId === targetPid);
-            if (sl) {
-              sl.species = mon.species;
-              if (mon.nickname) sl.nickname = mon.nickname;
-              sl.level = mon.level;
-              sl.ability = mon.ability;
-            }
-          } else {
-            const avail = nextEncs.find(
-              (e) =>
-                (e.status === 'team' || e.status === 'pending') &&
-                e.slots.some((s) => s.playerId === targetPid && !s.species.trim())
-            );
-            if (avail) {
-              avail.status = 'team';
-              const sl = avail.slots.find((s) => s.playerId === targetPid)!;
-              sl.species = mon.species;
-              sl.nickname = mon.nickname;
-              sl.level = mon.level;
-              sl.ability = mon.ability;
-            } else {
-              nextEncs.push({
-                id: `sav_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-                route: `Importado (${parsed.gameLabel.split('—')[0].trim()})`,
-                status: 'team',
-                slots: r.players.map((p) =>
-                  p.id === targetPid
-                    ? {
-                        playerId: p.id,
-                        species: mon.species,
-                        nickname: mon.nickname,
-                        level: mon.level,
-                        ability: mon.ability,
-                      }
-                    : { playerId: p.id, species: '', nickname: '', level: mon.level }
-                ),
-              });
-            }
-          }
-        }
-        return { ...r, encounters: nextEncs };
-      });
+      const party = parsed.party.map((m) => ({
+        species: m.species,
+        nickname: m.nickname || '',
+        level: m.level,
+        ability: m.ability || '',
+        item: m.item || '',
+        nature: m.nature || 'Hardy',
+        curHp: m.curHp,
+        maxHp: m.maxHp,
+        fainted: Boolean(m.fainted),
+        shiny: m.shiny,
+        moves: m.moves.filter(Boolean),
+      }));
+      updateRun((r) => syncLivePartyIntoRun(r, targetPid, party, parsed.gameLabel));
       setFeedback(`¡Sincronizados ${parsed.party.length} Pokémon para ${activePlayer.name} desde ${parsed.gameLabel}!`);
       setTimeout(() => setFeedback(null), 3500);
     } catch (err) {
@@ -1614,26 +1608,46 @@ export function LockeTrackerTab({
                 className="flex-1 min-w-[180px] rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-violet-400"
               />
               <div className="flex flex-wrap gap-1">
-                {(['all', 'pending', 'team', 'box', 'dead', 'missed'] as const).map((st) => (
+                {(['all', 'routes', 'events', 'pending', 'team', 'box', 'dead', 'missed'] as const).map((st) => (
                   <button
                     key={st}
                     type="button"
                     onClick={() => setFilter(st)}
                     className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold border ${
                       filter === st
-                        ? 'border-violet-400 bg-violet-500/25 text-white'
+                        ? st === 'events'
+                          ? 'border-amber-400 bg-amber-500/25 text-amber-100'
+                          : 'border-violet-400 bg-violet-500/25 text-white'
                         : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    {st === 'all' ? 'Todas' : STATUS_META[st].short}
+                    {st === 'all'
+                      ? 'Todas'
+                      : st === 'routes'
+                        ? '🌿 Rutas'
+                        : st === 'events'
+                          ? '🎁 Eventos'
+                          : STATUS_META[st].short}
                   </button>
                 ))}
+                {missingPresetCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleSyncPresetRoutes}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-500/50 bg-amber-500/15 hover:bg-amber-500/25 px-2.5 py-1.5 text-[11px] font-bold text-amber-200"
+                    title="Añade rutas faltantes (como Ruta 101 separada del Inicial) y eventos/regalos estáticos sin borrar tus capturas"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    <span>+ {missingPresetCount} Rutas/Eventos</span>
+                  </button>
+                )}
               </div>
             </div>
 
             {/* Linked Route Encounter Cards */}
             <div className="space-y-2.5 max-h-[540px] overflow-auto pr-1">
               {visibleEncounters.map((enc) => {
+                const isEvent = isEventEncounter(enc.route, enc.kind);
                 const anyOverCap =
                   currentCap &&
                   enc.status === 'team' &&
@@ -1646,7 +1660,9 @@ export function LockeTrackerTab({
                         ? 'border-rose-500/60 bg-rose-950/25'
                         : enc.status === 'dead'
                           ? 'border-rose-900/50 bg-slate-950/50 opacity-80'
-                          : 'border-slate-800 bg-slate-950/65'
+                          : isEvent
+                            ? 'border-amber-500/35 bg-amber-950/15'
+                            : 'border-slate-800 bg-slate-950/65'
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1654,6 +1670,15 @@ export function LockeTrackerTab({
                         {enc.status === 'team' && <CheckCircle2 className="h-4 w-4 text-emerald-400" />}
                         {enc.status === 'dead' && <Skull className="h-4 w-4 text-rose-400" />}
                         <span className="text-xs font-extrabold text-white">{enc.route}</span>
+                        {isEvent ? (
+                          <span className="text-[10px] rounded-full bg-amber-500/15 border border-amber-500/40 px-2 py-0.5 text-amber-200 font-bold">
+                            🎁 Evento / Estático
+                          </span>
+                        ) : (
+                          <span className="text-[10px] rounded-full bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 text-emerald-300 font-semibold">
+                            🌿 Ruta
+                          </span>
+                        )}
                         {activeRun.players.length > 1 && (
                           <span className="text-[10px] rounded-full bg-fuchsia-500/15 border border-fuchsia-500/30 px-2 py-0.5 text-fuchsia-200 font-bold">
                             🔗 Vínculo {activeRun.players.length}P
@@ -1782,22 +1807,30 @@ export function LockeTrackerTab({
               })}
             </div>
 
-            {/* Add custom route */}
-            <div className="flex gap-2 pt-2 border-t border-slate-800">
+            {/* Add custom route or event/gift */}
+            <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800">
               <input
                 value={customRoute}
                 onChange={(e) => setCustomRoute(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && handleAddCustomRoute()}
-                placeholder="Añadir ruta o regalo extra (ej. Huevo Togepi, Fósil)..."
-                className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-violet-400"
+                onKeyDown={(e) => e.key === 'Enter' && handleAddCustomRoute('route')}
+                placeholder="Añadir ruta o evento extra (ej. Kecleon, Intercambio, Fósil)..."
+                className="flex-1 min-w-[200px] rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white outline-none focus:border-violet-400"
               />
               <button
                 type="button"
-                onClick={handleAddCustomRoute}
-                className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-900 hover:border-violet-400 px-3 py-2 text-xs font-bold text-slate-200"
+                onClick={() => handleAddCustomRoute('route')}
+                className="inline-flex items-center gap-1 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 px-3 py-2 text-xs font-bold text-emerald-200"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span>Añadir Ruta</span>
+                <span>🌿 Añadir Ruta</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAddCustomRoute('event')}
+                className="inline-flex items-center gap-1 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 px-3 py-2 text-xs font-bold text-amber-200"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>🎁 Añadir Evento</span>
               </button>
             </div>
           </div>

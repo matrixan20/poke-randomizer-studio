@@ -2,7 +2,7 @@
 // Plus per-player deterministic seed derivation (same rules, unique seeds), team-scoped chain death,
 // Dual Reward/Punishment Wheel, and Pokémon Showdown Battle Replay Parser.
 
-import { LOCKE_GAME_PRESETS } from './lockeRoutes';
+import { EncounterKind, LOCKE_GAME_PRESETS, isEventEncounter } from './lockeRoutes';
 
 export type RunMode = 'solo' | 'dual' | 'soullink' | 'souldual_teams';
 export type EncounterStatus = 'pending' | 'team' | 'box' | 'dead' | 'missed' | 'dupes';
@@ -27,6 +27,8 @@ export interface LinkedMonSlot {
 export interface LinkedRouteEncounter {
   id: string;
   route: string;
+  /** Distinguishes wild route encounters from Starter / Gift / Static / Story Events (which don't use up a route). */
+  kind?: EncounterKind;
   status: EncounterStatus;
   /** Per-team status override for 2v2 SoulDual / FFA Dual so Team A dying does NOT kill Team B! */
   teamStatuses?: Record<string, EncounterStatus>;
@@ -305,12 +307,31 @@ export function syncLivePartyIntoRun(
         if (mon.ability) sl.ability = mon.ability;
       }
     } else {
-      const avail = nextEncs.find(
+      // Reserve Starter slot first if empty, otherwise prefer regular wild 'route' slots so normal captures
+      // don't accidentally consume mid-game static/gift 'event' slots (like Kecleon, Lati@s, Castform, Fossil).
+      const starterEmpty = nextEncs.find(
         (e) =>
+          /^inicial/i.test(e.route) &&
           getSlotStatus(run, e, targetPlayerId) !== 'dead' &&
           (e.status === 'team' || e.status === 'pending') &&
           e.slots.some((s) => s.playerId === targetPlayerId && !s.species.trim())
       );
+      const routeAvail = nextEncs.find(
+        (e) =>
+          !isEventEncounter(e.route, e.kind) &&
+          getSlotStatus(run, e, targetPlayerId) !== 'dead' &&
+          (e.status === 'team' || e.status === 'pending') &&
+          e.slots.some((s) => s.playerId === targetPlayerId && !s.species.trim())
+      );
+      const avail =
+        starterEmpty ||
+        routeAvail ||
+        nextEncs.find(
+          (e) =>
+            getSlotStatus(run, e, targetPlayerId) !== 'dead' &&
+            (e.status === 'team' || e.status === 'pending') &&
+            e.slots.some((s) => s.playerId === targetPlayerId && !s.species.trim())
+        );
       if (avail) {
         if (run.mode === 'souldual_teams' || run.mode === 'dual') {
           avail.teamStatuses[player.teamId] = 'team';
@@ -417,6 +438,7 @@ export function createSoulLinkRun(params: {
     encounters: preset.routes.map((route, idx) => ({
       id: `r_${idx}_${Math.random().toString(36).slice(2, 6)}`,
       route,
+      kind: isEventEncounter(route) ? 'event' : 'route',
       status: 'pending',
       teamStatuses: {},
       slots: players.map((p) => ({
@@ -428,6 +450,74 @@ export function createSoulLinkRun(params: {
     })),
     duels: [],
   };
+}
+
+/**
+ * Safely upgrades an already-started run with missing routes & separated Event/Static slots
+ * from its game preset (e.g. separating 'Inicial (Villa Raíz)' from 'Ruta 101' and adding
+ * Kecleon / Lati@s / Castform / Fossil events) WITHOUT deleting or overwriting existing catches!
+ */
+export function syncPresetRoutesIntoRun(run: SoulLinkRun): { run: SoulLinkRun; addedCount: number } {
+  const preset = LOCKE_GAME_PRESETS.find((g) => g.id === run.gameId);
+  if (!preset) return { run, addedCount: 0 };
+
+  // Normalize legacy names like "Inicial (Ruta 101)" -> "Inicial (Villa Raíz)" and "Isla del Sur (Lati@s)" -> "Evento · Isla del Sur (Lati@s)"
+  const renamedExisting = run.encounters.map((enc) => {
+    let route = enc.route;
+    if (/^Inicial \(Ruta 101\)$/i.test(route) && (run.gameId === 'oras' || run.gameId === 'emerald')) {
+      route = 'Inicial (Villa Raíz)';
+    } else if (/^Isla del Sur \(Lati@s\)$/i.test(route) && run.gameId === 'oras') {
+      route = 'Evento · Isla del Sur (Lati@s)';
+    }
+    return {
+      ...enc,
+      route,
+      kind: enc.kind ?? (isEventEncounter(route) ? 'event' : 'route'),
+    };
+  });
+
+  const existingByNorm = new Map<string, LinkedRouteEncounter>();
+  for (const enc of renamedExisting) {
+    existingByNorm.set(enc.route.trim().toLowerCase(), enc);
+  }
+
+  let addedCount = 0;
+  const merged: LinkedRouteEncounter[] = [];
+  const usedIds = new Set<string>();
+
+  for (let idx = 0; idx < preset.routes.length; idx++) {
+    const presetRoute = preset.routes[idx];
+    const norm = presetRoute.trim().toLowerCase();
+    const found = existingByNorm.get(norm);
+    if (found) {
+      merged.push(found);
+      usedIds.add(found.id);
+    } else {
+      addedCount++;
+      merged.push({
+        id: `r_sync_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        route: presetRoute,
+        kind: isEventEncounter(presetRoute) ? 'event' : 'route',
+        status: 'pending',
+        teamStatuses: {},
+        slots: run.players.map((p) => ({
+          playerId: p.id,
+          species: '',
+          nickname: '',
+          level: 5,
+        })),
+      });
+    }
+  }
+
+  // Keep any custom user-added routes/events at the end
+  for (const enc of renamedExisting) {
+    if (!usedIds.has(enc.id)) {
+      merged.push(enc);
+    }
+  }
+
+  return { run: { ...run, encounters: merged }, addedCount };
 }
 
 /**
