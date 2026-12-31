@@ -1,6 +1,6 @@
 // Curated Route & Event/Static/Gift Lists for Nuzlocke / Dualocke / SoulLink Tracking across Gen 3–8
 
-export type EncounterKind = 'route' | 'event';
+export type EncounterKind = 'route' | 'event' | 'shiny';
 
 export interface LockeGamePreset {
   id: string;
@@ -12,13 +12,19 @@ export interface LockeGamePreset {
 const EVENT_ROUTE_PATTERN =
   /^(inicial|evento\s*[·:-]|regalo|estático|estatico|fósil|fosil|huevo|intercambio)/i;
 
+export function isShinyEncounter(routeName: string, kind?: EncounterKind): boolean {
+  if (kind === 'shiny') return true;
+  if (kind === 'route' || kind === 'event') return false;
+  return /^(✨|shiny\b)/i.test((routeName || '').trim());
+}
+
 /**
  * Returns true if an encounter represents a Starter, Gift, Static, Fossil, Egg, or Story Event
  * (which under standard Nuzlocke/SoulLink rules does NOT consume the wild encounter of a route).
  */
 export function isEventEncounter(routeName: string, kind?: EncounterKind): boolean {
   if (kind === 'event') return true;
-  if (kind === 'route') return false;
+  if (kind === 'route' || kind === 'shiny') return false;
   const clean = (routeName || '').trim();
   if (EVENT_ROUTE_PATTERN.test(clean)) return true;
   if (/\((regalo|estático|estatico|evento|fósil|fosil|huevo|lati@s|intercambio)\)/i.test(clean)) {

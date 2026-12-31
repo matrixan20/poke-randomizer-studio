@@ -25,7 +25,7 @@ import {
   Users,
 } from 'lucide-react';
 import { renderFallenMemorialPng, renderHallOfFamePng } from '../core/universal/hallOfFameCanvas';
-import { LOCKE_GAME_PRESETS, isEventEncounter } from '../core/universal/lockeRoutes';
+import { LOCKE_GAME_PRESETS, isEventEncounter, isShinyEncounter } from '../core/universal/lockeRoutes';
 import { parsePokemonSaveFile } from '../core/universal/saveParser';
 import {
   ShowdownMon,
@@ -688,8 +688,8 @@ export function LockeTrackerTab({
   const visibleEncounters = useMemo(() => {
     const q = search.trim().toLowerCase();
     return activeRun.encounters.filter((e) => {
-      if (filter === 'routes' && isEventEncounter(e.route, e.kind)) return false;
-      if (filter === 'events' && !isEventEncounter(e.route, e.kind)) return false;
+      if (filter === 'routes' && (isEventEncounter(e.route, e.kind) || isShinyEncounter(e.route, e.kind))) return false;
+      if (filter === 'events' && !isEventEncounter(e.route, e.kind) && !isShinyEncounter(e.route, e.kind)) return false;
       if (filter !== 'all' && filter !== 'routes' && filter !== 'events' && e.status !== filter) return false;
       if (!q) return true;
       if (e.route.toLowerCase().includes(q)) return true;
@@ -717,20 +717,26 @@ export function LockeTrackerTab({
     setTimeout(() => setFeedback(null), 2500);
   };
 
-  const handleAddCustomRoute = (kind: 'route' | 'event' = 'route') => {
+  const handleAddCustomRoute = (kind: 'route' | 'event' | 'shiny' = 'route') => {
     const raw = customRoute.trim();
-    if (!raw) return;
+    if (!raw && kind !== 'shiny') return;
     const name =
-      kind === 'event' && !isEventEncounter(raw) ? `Evento · ${raw}` : raw;
+      kind === 'shiny'
+        ? raw
+          ? `✨ Shiny Comodín (${raw})`
+          : `✨ Shiny Comodín (${activePlayer.name})`
+        : kind === 'event' && !isEventEncounter(raw)
+          ? `Evento · ${raw}`
+          : raw;
     updateRun((r) => ({
       ...r,
       encounters: [
         ...r.encounters,
         {
-          id: `custom_${Date.now()}`,
+          id: `${kind}_${Date.now()}`,
           route: name,
           kind,
-          status: 'pending',
+          status: kind === 'shiny' ? 'team' : 'pending',
           slots: r.players.map((p) => ({
             playerId: p.id,
             species: '',
@@ -741,6 +747,10 @@ export function LockeTrackerTab({
       ],
     }));
     setCustomRoute('');
+    if (kind === 'shiny') {
+      setFeedback(`✨ Añadido hueco "${name}" (Comodín: no gasta ruta ni tiene muerte en cadena).`);
+      setTimeout(() => setFeedback(null), 3500);
+    }
   };
 
   const handleSyncPresetRoutes = () => {
@@ -1647,6 +1657,7 @@ export function LockeTrackerTab({
             {/* Linked Route Encounter Cards */}
             <div className="space-y-2.5 max-h-[540px] overflow-auto pr-1">
               {visibleEncounters.map((enc) => {
+                const isShiny = isShinyEncounter(enc.route, enc.kind);
                 const isEvent = isEventEncounter(enc.route, enc.kind);
                 const anyOverCap =
                   currentCap &&
@@ -1660,9 +1671,13 @@ export function LockeTrackerTab({
                         ? 'border-rose-500/60 bg-rose-950/25'
                         : enc.status === 'dead'
                           ? 'border-rose-900/50 bg-slate-950/50 opacity-80'
-                          : isEvent
-                            ? 'border-amber-500/35 bg-amber-950/15'
-                            : 'border-slate-800 bg-slate-950/65'
+                          : enc.status === 'missed'
+                            ? 'border-amber-500/30 bg-slate-950/45 opacity-75'
+                            : isShiny
+                              ? 'border-yellow-400/55 bg-yellow-950/20'
+                              : isEvent
+                                ? 'border-amber-500/35 bg-amber-950/15'
+                                : 'border-slate-800 bg-slate-950/65'
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1670,7 +1685,11 @@ export function LockeTrackerTab({
                         {enc.status === 'team' && <CheckCircle2 className="h-4 w-4 text-emerald-400" />}
                         {enc.status === 'dead' && <Skull className="h-4 w-4 text-rose-400" />}
                         <span className="text-xs font-extrabold text-white">{enc.route}</span>
-                        {isEvent ? (
+                        {isShiny ? (
+                          <span className="text-[10px] rounded-full bg-yellow-400/20 border border-yellow-400/50 px-2 py-0.5 text-yellow-200 font-bold">
+                            ✨ Shiny Comodín (Sin vínculo)
+                          </span>
+                        ) : isEvent ? (
                           <span className="text-[10px] rounded-full bg-amber-500/15 border border-amber-500/40 px-2 py-0.5 text-amber-200 font-bold">
                             🎁 Evento / Estático
                           </span>
@@ -1679,14 +1698,34 @@ export function LockeTrackerTab({
                             🌿 Ruta
                           </span>
                         )}
-                        {activeRun.players.length > 1 && (
+                        {activeRun.players.length > 1 && !isShiny && (
                           <span className="text-[10px] rounded-full bg-fuchsia-500/15 border border-fuchsia-500/30 px-2 py-0.5 text-fuchsia-200 font-bold">
                             🔗 Vínculo {activeRun.players.length}P
+                          </span>
+                        )}
+                        {enc.status === 'missed' && (
+                          <span className="text-[10px] rounded-full bg-amber-500/15 border border-amber-500/35 px-2 py-0.5 text-amber-200 font-semibold">
+                            ❌ Ruta perdida (sin Pokémon)
                           </span>
                         )}
                       </div>
 
                       <div className="flex items-center gap-1.5">
+                        {enc.status === 'pending' && !isShiny && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateEncounter(enc.id, {
+                                status: 'missed',
+                                deathNote: 'Primer Pokémon debilitado o escapado — ruta cerrada sin captura.',
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/25 px-2 py-1 text-[10px] font-bold text-amber-200"
+                            title="Marcar ruta como fallada (se murió o escapó el primer encuentro — cierra la ruta sin Pokémon)"
+                          >
+                            ❌ Falló
+                          </button>
+                        )}
                         {activeRun.players.length > 1 && enc.status === 'pending' && (
                           <button
                             type="button"
@@ -1831,6 +1870,15 @@ export function LockeTrackerTab({
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>🎁 Añadir Evento</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAddCustomRoute('shiny')}
+                className="inline-flex items-center gap-1 rounded-xl border border-yellow-400/50 bg-yellow-400/15 hover:bg-yellow-400/25 px-3 py-2 text-xs font-bold text-yellow-200"
+                title="Añade un hueco Shiny Comodín independiente (no gasta ruta ni tiene muerte en cadena)"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>✨ Shiny Comodín</span>
               </button>
             </div>
           </div>

@@ -2,7 +2,7 @@
 // Plus per-player deterministic seed derivation (same rules, unique seeds), team-scoped chain death,
 // Dual Reward/Punishment Wheel, and Pokémon Showdown Battle Replay Parser.
 
-import { EncounterKind, LOCKE_GAME_PRESETS, isEventEncounter } from './lockeRoutes';
+import { EncounterKind, LOCKE_GAME_PRESETS, isEventEncounter, isShinyEncounter } from './lockeRoutes';
 
 export type RunMode = 'solo' | 'dual' | 'soullink' | 'souldual_teams';
 export type EncounterStatus = 'pending' | 'team' | 'box' | 'dead' | 'missed' | 'dupes';
@@ -306,9 +306,29 @@ export function syncLivePartyIntoRun(
         sl.level = mon.level;
         if (mon.ability) sl.ability = mon.ability;
       }
+    } else if (mon.shiny) {
+      // Shiny Clause (Comodín): never consumes a normal wild route slot! Create an independent shiny wildcard card.
+      nextEncs.push({
+        id: `shiny_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        route: `✨ Shiny Comodín (${player.name})`,
+        kind: 'shiny',
+        status: 'team',
+        teamStatuses: { [player.teamId]: 'team' },
+        slots: run.players.map((p) =>
+          p.id === targetPlayerId
+            ? {
+                playerId: p.id,
+                species: mon.species,
+                nickname: mon.nickname,
+                level: mon.level,
+                ability: mon.ability,
+              }
+            : { playerId: p.id, species: '', nickname: '', level: 5 }
+        ),
+      });
     } else {
       // Reserve Starter slot first if empty, otherwise prefer regular wild 'route' slots so normal captures
-      // don't accidentally consume mid-game static/gift 'event' slots (like Kecleon, Lati@s, Castform, Fossil).
+      // don't accidentally consume mid-game static/gift 'event' or 'shiny' wildcard slots.
       const starterEmpty = nextEncs.find(
         (e) =>
           /^inicial/i.test(e.route) &&
@@ -319,6 +339,7 @@ export function syncLivePartyIntoRun(
       const routeAvail = nextEncs.find(
         (e) =>
           !isEventEncounter(e.route, e.kind) &&
+          !isShinyEncounter(e.route, e.kind) &&
           getSlotStatus(run, e, targetPlayerId) !== 'dead' &&
           (e.status === 'team' || e.status === 'pending') &&
           e.slots.some((s) => s.playerId === targetPlayerId && !s.species.trim())
@@ -328,6 +349,7 @@ export function syncLivePartyIntoRun(
         routeAvail ||
         nextEncs.find(
           (e) =>
+            !isShinyEncounter(e.route, e.kind) &&
             getSlotStatus(run, e, targetPlayerId) !== 'dead' &&
             (e.status === 'team' || e.status === 'pending') &&
             e.slots.some((s) => s.playerId === targetPlayerId && !s.species.trim())
@@ -554,8 +576,12 @@ export function applyChainDeath(
       const fallenSlot = enc.slots.find((s) => s.playerId === fallenPlayerId);
       const monLabel = fallenSlot?.nickname || fallenSlot?.species || 'Pokémon';
 
-      // Determine teammates affected by chain death
-      const affectedTeamPlayers = run.players.filter((p) => p.teamId === fallenPlayer.teamId);
+      const isShinyWildcard = isShinyEncounter(enc.route, enc.kind);
+
+      // Shiny wildcards are independent (no chain death on teammates!)
+      const affectedTeamPlayers = isShinyWildcard
+        ? [fallenPlayer]
+        : run.players.filter((p) => p.teamId === fallenPlayer.teamId);
       const linkedTeammates = affectedTeamPlayers
         .filter((p) => p.id !== fallenPlayerId)
         .map((p) => {
@@ -564,8 +590,9 @@ export function applyChainDeath(
         })
         .filter(Boolean);
 
-      const note =
-        linkedTeammates.length > 0
+      const note = isShinyWildcard
+        ? `Cayó ✨ ${monLabel} (${fallenPlayer.name} · Shiny Comodín sin vínculo) en ${cause}.`
+        : linkedTeammates.length > 0
           ? `Cayó ${monLabel} (${fallenPlayer.name} · ${fallenPlayer.teamName}) en ${cause} → arrastra por vínculo a ${linkedTeammates.join(', ')}.`
           : `Cayó ${monLabel} (${fallenPlayer.name}) en ${cause}.`;
 
