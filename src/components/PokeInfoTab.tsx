@@ -3,8 +3,11 @@ import { BookOpen, Disc, Search, Shield, Sparkles, Swords } from 'lucide-react';
 import {
   BALL_CATALOG,
   BallId,
+  CatchGenGroup,
   StatusCondition,
   calculateCatchProbability,
+  isMoonStoneFamily,
+  isUltraBeast,
 } from '../core/universal/catchCalculator';
 import {
   CritGenMode,
@@ -68,13 +71,16 @@ export function PokeInfoTab({
   // Catch calculator inputs
   const [hpPct, setHpPct] = useState(20);
   const [level, setLevel] = useState(30);
+  const [playerLevel, setPlayerLevel] = useState(35);
   const [ball, setBall] = useState<BallId>('ultra');
   const [status, setStatus] = useState<StatusCondition>('par_brn_psn');
   const [turn, setTurn] = useState(1);
   const [isNightOrCave, setIsNightOrCave] = useState(false);
   const [isWaterEncounter, setIsWaterEncounter] = useState(false);
+  const [isFishing, setIsFishing] = useState(false);
   const [alreadyOwned, setAlreadyOwned] = useState(false);
-  const [genGroup, setGenGroup] = useState<'gen34' | 'gen57'>('gen57');
+  const [sameSpeciesOppositeGender, setSameSpeciesOppositeGender] = useState(false);
+  const [genGroup, setGenGroup] = useState<CatchGenGroup>('gen7');
   const [useMinCatchOverride, setUseMinCatchOverride] = useState(minCatchRateSetting > 0);
 
   const spoilerMap = useMemo(
@@ -166,24 +172,56 @@ export function PokeInfoTab({
     ? [0, 75, 125, 175, 255][Math.min(4, Math.max(0, minCatchRateSetting))] || 0
     : 0;
 
-  const catchRes = useMemo(
-    () =>
-      calculateCatchProbability({
-        catchRate: selected.catchRate,
-        types: selected.types,
-        hpPercent: hpPct,
-        level,
-        ball,
-        status,
-        turn,
-        isNightOrCave,
-        isWaterEncounter,
-        alreadyOwned,
-        genGroup,
-        minCatchRateOverride: minCatchFloor,
-      }),
-    [selected, hpPct, level, ball, status, turn, isNightOrCave, isWaterEncounter, alreadyOwned, genGroup, minCatchFloor]
+  const baseCatchInput = useMemo(
+    () => ({
+      catchRate: selected.catchRate,
+      types: selected.types,
+      hpPercent: hpPct,
+      level,
+      playerLevel,
+      status,
+      turn,
+      isNightOrCave,
+      isWaterEncounter,
+      isFishing,
+      alreadyOwned,
+      sameSpeciesOppositeGender,
+      genGroup,
+      minCatchRateOverride: minCatchFloor,
+      speciesNum: selected.num,
+      baseSpeed: selected.baseStats.spe,
+      weightKg: selected.weightKg,
+    }),
+    [
+      selected,
+      hpPct,
+      level,
+      playerLevel,
+      status,
+      turn,
+      isNightOrCave,
+      isWaterEncounter,
+      isFishing,
+      alreadyOwned,
+      sameSpeciesOppositeGender,
+      genGroup,
+      minCatchFloor,
+    ]
   );
+
+  const catchRes = useMemo(
+    () => calculateCatchProbability({ ...baseCatchInput, ball }),
+    [baseCatchInput, ball]
+  );
+
+  const allBallPreview = useMemo(() => {
+    const map = new Map<BallId, { pct: number; label: string }>();
+    for (const b of BALL_CATALOG) {
+      const r = calculateCatchProbability({ ...baseCatchInput, ball: b.id });
+      map.set(b.id, { pct: r.perThrowPct, label: r.ballEffectLabel });
+    }
+    return map;
+  }, [baseCatchInput]);
 
   const spoilerEntry = spoilerMap.get(selected.name.toLowerCase());
   const bst =
@@ -642,7 +680,10 @@ export function PokeInfoTab({
                   {catchRes.perThrowPct}%
                 </div>
                 <div className="text-[11px] text-slate-300 mt-0.5">
-                  Multiplicador Ball ×{catchRes.ballMultiplier} · Estado ×{catchRes.statusMultiplier}
+                  Efecto Ball {catchRes.ballEffectLabel} · Estado ×{catchRes.statusMultiplier}
+                  {ball === 'heavy' && (
+                    <span className="text-amber-300"> · Peso: {selected.weightKg} kg</span>
+                  )}
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-2 text-center">
@@ -692,32 +733,70 @@ export function PokeInfoTab({
               />
             </div>
 
-            {/* Ball selector */}
-            <div className="space-y-1.5">
-              <div className="text-xs font-bold text-slate-300">Tipo de Poké Ball</div>
+            {/* Ball selector (all 21 distinct-rate Poké Balls with live %) */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+                <span className="font-bold text-slate-300">
+                  Tipo de Poké Ball ({BALL_CATALOG.length} con ratio distinto)
+                </span>
+                <span className="text-[10px] text-slate-400">
+                  Honor, Lujo, Amigo, Sana y Gloria usan ×1.0 (igual que Poké Ball)
+                </span>
+              </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                {BALL_CATALOG.map((b) => (
-                  <button
-                    key={b.id}
-                    type="button"
-                    onClick={() => setBall(b.id)}
-                    className={`rounded-lg border px-2.5 py-1.5 text-left transition-all ${
-                      ball === b.id
-                        ? 'border-violet-400 bg-violet-500/20 text-white'
-                        : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 text-xs font-bold">
-                      <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: b.color }} />
-                      <span className="truncate">{b.name}</span>
-                    </div>
-                    <div className="text-[10px] text-slate-400 truncate">{b.hint}</div>
-                  </button>
-                ))}
+                {BALL_CATALOG.map((b) => {
+                  const preview = allBallPreview.get(b.id);
+                  const isBoosted =
+                    b.id !== 'poke' &&
+                    b.id !== 'master' &&
+                    preview &&
+                    preview.label !== '×1' &&
+                    !preview.label.startsWith('-');
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => setBall(b.id)}
+                      className={`rounded-lg border px-2.5 py-1.5 text-left transition-all ${
+                        ball === b.id
+                          ? 'border-violet-400 bg-violet-500/20 text-white'
+                          : isBoosted
+                            ? 'border-emerald-500/35 bg-slate-900/90 text-slate-200 hover:border-emerald-400/60'
+                            : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 text-xs font-bold">
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: b.color }} />
+                          <span className="truncate">{b.name}</span>
+                        </span>
+                        {preview && (
+                          <span
+                            className={`text-[10px] font-mono shrink-0 ${
+                              b.id === 'beast' && preview.label === '×0.1'
+                                ? 'text-rose-400'
+                                : isBoosted
+                                  ? 'text-emerald-300'
+                                  : 'text-slate-400'
+                            }`}
+                          >
+                            {preview.pct}%
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400">
+                        <span className="truncate">{b.hint}</span>
+                        {preview && (
+                          <span className="font-mono text-[9px] text-slate-300 shrink-0">{preview.label}</span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            {/* Status + Turn + Conditions */}
+            {/* Status + Turn/Levels + Generation */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <div>
                 <label className="text-[10px] font-bold uppercase text-slate-400">Estado Alterado</label>
@@ -728,19 +807,20 @@ export function PokeInfoTab({
                 >
                   <option value="none">Ninguno (×1.0)</option>
                   <option value="par_brn_psn">Paralizado / Quemado / Veneno (×1.5)</option>
-                  <option value="slp_frz">Dormido / Congelado (×2.0 / ×2.5)</option>
+                  <option value="slp">Dormido (×2.0 / ×2.5 · Ensueño ×4)</option>
+                  <option value="frz">Congelado (×2.0 / ×2.5)</option>
                 </select>
               </div>
               <div>
-                <label className="text-[10px] font-bold uppercase text-slate-400">Turno / Nivel</label>
-                <div className="grid grid-cols-2 gap-1.5 mt-0.5">
+                <label className="text-[10px] font-bold uppercase text-slate-400">Turno / Nv Salvaje / Tu Nv</label>
+                <div className="grid grid-cols-3 gap-1 mt-0.5">
                   <input
                     type="number"
                     min={1}
                     max={40}
                     value={turn}
                     onChange={(e) => setTurn(Math.max(1, Number(e.target.value) || 1))}
-                    className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-1.5 text-xs text-white"
                     title="Turno actual (Veloz / Turno Ball)"
                   />
                   <input
@@ -748,9 +828,18 @@ export function PokeInfoTab({
                     min={1}
                     max={100}
                     value={level}
-                    onChange={(e) => setLevel(Math.max(1, Number(e.target.value) || 1))}
-                    className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
-                    title="Nivel salvaje (Nido Ball)"
+                    onChange={(e) => setLevel(Math.max(1, Math.min(100, Number(e.target.value) || 1)))}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-1.5 text-xs text-white"
+                    title="Nivel salvaje (Nido / Nivel Ball)"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={playerLevel}
+                    onChange={(e) => setPlayerLevel(Math.max(1, Math.min(100, Number(e.target.value) || 1)))}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-1.5 text-xs text-amber-200"
+                    title="Nivel de tu Pokémon activo (Nivel Ball)"
                   />
                 </div>
               </div>
@@ -758,11 +847,13 @@ export function PokeInfoTab({
                 <label className="text-[10px] font-bold uppercase text-slate-400">Fórmula Generación</label>
                 <select
                   value={genGroup}
-                  onChange={(e) => setGenGroup(e.target.value as 'gen34' | 'gen57')}
+                  onChange={(e) => setGenGroup(e.target.value as CatchGenGroup)}
                   className="w-full mt-0.5 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
                 >
-                  <option value="gen57">Gen 5–7 (BW2 / 3DS)</option>
                   <option value="gen34">Gen 3–4 (GBA / Platino / HGSS)</option>
+                  <option value="gen56">Gen 5–6 (BW2 / XY / ORAS)</option>
+                  <option value="gen7">Gen 7 (Sol / Luna / USUM)</option>
+                  <option value="gen89">Gen 8–9 (Espada / Escudo / SV)</option>
                 </select>
               </div>
             </div>
@@ -774,11 +865,23 @@ export function PokeInfoTab({
               </label>
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input type="checkbox" checked={isWaterEncounter} onChange={(e) => setIsWaterEncounter(e.target.checked)} />
-                <span>Surf / Pesca (Buceo)</span>
+                <span>Surf / Buceo (Buceo)</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" checked={isFishing} onChange={(e) => setIsFishing(e.target.checked)} />
+                <span>Pescando (Cebo / Buceo)</span>
               </label>
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input type="checkbox" checked={alreadyOwned} onChange={(e) => setAlreadyOwned(e.target.checked)} />
                 <span>Ya capturado (Acopio)</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sameSpeciesOppositeGender}
+                  onChange={(e) => setSameSpeciesOppositeGender(e.target.checked)}
+                />
+                <span>Misma especie y género opuesto (Amor)</span>
               </label>
               {minCatchRateSetting > 0 && (
                 <label className="inline-flex items-center gap-1.5 cursor-pointer text-amber-300">
@@ -789,6 +892,33 @@ export function PokeInfoTab({
                   />
                   <span>Aplicar Min Catch Rate del Randomizer ({minCatchFloor})</span>
                 </label>
+              )}
+            </div>
+
+            {/* Automatic Species Traits that affect Special Balls */}
+            <div className="flex flex-wrap gap-1.5 pt-1 text-[11px]">
+              <span className="rounded-md bg-slate-900 border border-slate-800 px-2 py-0.5 text-slate-300">
+                ⚖️ Peso: <strong className="text-white">{selected.weightKg} kg</strong> (Peso Ball)
+              </span>
+              <span
+                className={`rounded-md border px-2 py-0.5 ${
+                  selected.baseStats.spe >= 100
+                    ? 'bg-orange-500/15 border-orange-500/40 text-orange-200'
+                    : 'bg-slate-900 border-slate-800 text-slate-400'
+                }`}
+              >
+                ⚡ Vel. Base: <strong>{selected.baseStats.spe}</strong>{' '}
+                {selected.baseStats.spe >= 100 ? '(Rápida Ball ×4 activa)' : '(Rápida Ball < 100)'}
+              </span>
+              {isMoonStoneFamily(selected.num) && (
+                <span className="rounded-md bg-indigo-500/20 border border-indigo-400/40 px-2 py-0.5 text-indigo-200 font-bold">
+                  🌙 Familia Piedra Lunar (Luna Ball ×4)
+                </span>
+              )}
+              {isUltraBeast(selected.num) && (
+                <span className="rounded-md bg-blue-500/20 border border-blue-400/40 px-2 py-0.5 text-blue-200 font-bold">
+                  🌌 Ultraente (Ente Ball ×5)
+                </span>
               )}
             </div>
           </div>

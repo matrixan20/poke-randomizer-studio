@@ -97,6 +97,8 @@
   - Cada líder/jefe muestra su cantidad de Pokémon ajustada por `trainersBossExtraPokemon` (tope estricto 6) tanto en la pestaña Level Caps como en la Guía Anti-Spoiler HTML.
 - **Mods por juego + guía clara de 3DS (`mods.ts`, `PatcherTab.tsx`, `SessionLobbyPanel.tsx`, `App.tsx`):**
   - Filtra automáticamente mods compatibles para el juego cargado en Paso 1 y explica claramente en 3 pasos cómo descomprimir el LayeredFS `.zip` de 3DS en Citra/Azahar.
+- **Calculadora de Captura completa (`catchCalculator.ts`, `typeData.ts`, `PokeInfoTab.tsx`):**
+  - Incluye las **21 Poké Balls con ratio distinto** (Poké, Super, Ultra, Master, Veloz, Ocaso, Turno, Malla, Nido, Buceo, Acopio, Nivel, Cebo, Rápida, Peso, Luna, Amor, Ensueño, Ente, Safari y Competi), pesos oficiales (`weightKg`) para los 1.219 Pokémon/formas, detección automática de Velocidad Base ≥ 100, familia Piedra Lunar y Ultraentes, fórmulas separadas para Gen 3–4 / Gen 5–6 / Gen 7 / Gen 8–9 y `%` en vivo en cada botón.
 
 ---
 

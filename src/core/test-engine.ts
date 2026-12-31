@@ -624,6 +624,98 @@ function testPokeInfoAndSoulDual2v2() {
   });
   assert.ok(duskMewtwo.perThrowPct > ultraMewtwo.perThrowPct, 'Dusk Ball at night must beat Ultra Ball');
 
+  // Verify all distinct-rate Apricorn / Special Balls & generation differences
+  const snorlax = getSpeciesTypeInfo('Snorlax')!;
+  assert.equal(snorlax.weightKg, 460, 'Snorlax weight must be 460 kg');
+  const heavySnorlaxGen4 = calculateCatchProbability({
+    catchRate: snorlax.catchRate, types: snorlax.types, hpPercent: 20, level: 30, ball: 'heavy',
+    status: 'none', turn: 1, isNightOrCave: false, isWaterEncounter: false, alreadyOwned: false,
+    genGroup: 'gen34', weightKg: snorlax.weightKg,
+  });
+  assert.equal(heavySnorlaxGen4.heavyModifier, 40, 'Heavy Ball Gen 4 on 460kg Snorlax must add +40 CR');
+  assert.equal(heavySnorlaxGen4.effectiveCatchRate, 65);
+  const heavySnorlaxGen7 = calculateCatchProbability({
+    catchRate: snorlax.catchRate, types: snorlax.types, hpPercent: 20, level: 30, ball: 'heavy',
+    status: 'none', turn: 1, isNightOrCave: false, isWaterEncounter: false, alreadyOwned: false,
+    genGroup: 'gen7', weightKg: snorlax.weightKg,
+  });
+  assert.equal(heavySnorlaxGen7.heavyModifier, 30, 'Heavy Ball Gen 7+ on >=300kg must add +30 CR');
+
+  const fastGarchomp = calculateCatchProbability({
+    catchRate: 45, types: ['Dragon', 'Ground'], hpPercent: 20, level: 50, ball: 'fast',
+    status: 'none', turn: 1, isNightOrCave: false, isWaterEncounter: false, alreadyOwned: false,
+    genGroup: 'gen7', baseSpeed: 102,
+  });
+  assert.equal(fastGarchomp.ballMultiplier, 4, 'Fast Ball must be 4x when Base Speed >= 100');
+
+  const level8x = calculateCatchProbability({
+    catchRate: 45, types: ['Normal'], hpPercent: 50, level: 10, playerLevel: 40, ball: 'level',
+    status: 'none', turn: 1, isNightOrCave: false, isWaterEncounter: false, alreadyOwned: false, genGroup: 'gen7',
+  });
+  assert.equal(level8x.ballMultiplier, 8, 'Level Ball must be 8x when playerLevel >= 4x wildLevel');
+
+  const moonClefairy = calculateCatchProbability({
+    catchRate: 150, types: ['Fairy'], hpPercent: 50, level: 20, ball: 'moon',
+    status: 'none', turn: 1, isNightOrCave: false, isWaterEncounter: false, alreadyOwned: false,
+    genGroup: 'gen7', speciesNum: 35,
+  });
+  assert.equal(moonClefairy.ballMultiplier, 4, 'Moon Ball must be 4x on Clefairy (Moon Stone family)');
+
+  const love8x = calculateCatchProbability({
+    catchRate: 45, types: ['Normal'], hpPercent: 50, level: 20, ball: 'love',
+    status: 'none', turn: 1, isNightOrCave: false, isWaterEncounter: false, alreadyOwned: false,
+    genGroup: 'gen7', sameSpeciesOppositeGender: true,
+  });
+  assert.equal(love8x.ballMultiplier, 8, 'Love Ball must be 8x for same species & opposite gender');
+
+  const lureGen7 = calculateCatchProbability({
+    catchRate: 45, types: ['Water'], hpPercent: 50, level: 20, ball: 'lure',
+    status: 'none', turn: 1, isNightOrCave: false, isWaterEncounter: false, isFishing: true, alreadyOwned: false,
+    genGroup: 'gen7',
+  });
+  const lureGen8 = calculateCatchProbability({
+    catchRate: 45, types: ['Water'], hpPercent: 50, level: 20, ball: 'lure',
+    status: 'none', turn: 1, isNightOrCave: false, isWaterEncounter: false, isFishing: true, alreadyOwned: false,
+    genGroup: 'gen89',
+  });
+  assert.equal(lureGen7.ballMultiplier, 5);
+  assert.equal(lureGen8.ballMultiplier, 4);
+
+  const dreamSlp = calculateCatchProbability({
+    catchRate: 45, types: ['Normal'], hpPercent: 50, level: 20, ball: 'dream',
+    status: 'slp', turn: 1, isNightOrCave: false, isWaterEncounter: false, alreadyOwned: false, genGroup: 'gen89',
+  });
+  const dreamFrz = calculateCatchProbability({
+    catchRate: 45, types: ['Normal'], hpPercent: 50, level: 20, ball: 'dream',
+    status: 'frz', turn: 1, isNightOrCave: false, isWaterEncounter: false, alreadyOwned: false, genGroup: 'gen89',
+  });
+  assert.equal(dreamSlp.ballMultiplier, 4, 'Dream Ball must be 4x when asleep');
+  assert.equal(dreamFrz.ballMultiplier, 1, 'Dream Ball must NOT trigger when frozen');
+
+  const beastUB = calculateCatchProbability({
+    catchRate: 45, types: ['Rock', 'Poison'], hpPercent: 50, level: 55, ball: 'beast',
+    status: 'none', turn: 1, isNightOrCave: false, isWaterEncounter: false, alreadyOwned: false,
+    genGroup: 'gen7', speciesNum: 793, // Nihilego
+  });
+  const beastNormal = calculateCatchProbability({
+    catchRate: 45, types: ['Dragon', 'Ground'], hpPercent: 50, level: 55, ball: 'beast',
+    status: 'none', turn: 1, isNightOrCave: false, isWaterEncounter: false, alreadyOwned: false,
+    genGroup: 'gen7', speciesNum: 445, // Garchomp
+  });
+  assert.equal(beastUB.ballMultiplier, 5, 'Beast Ball must be 5x on Ultra Beasts');
+  assert.equal(beastNormal.ballMultiplier, 0.1, 'Beast Ball must be 0.1x on non-Ultra Beasts');
+
+  const duskGen6 = calculateCatchProbability({
+    catchRate: 45, types: ['Dark'], hpPercent: 50, level: 30, ball: 'dusk',
+    status: 'none', turn: 1, isNightOrCave: true, isWaterEncounter: false, alreadyOwned: false, genGroup: 'gen56',
+  });
+  const duskGen7 = calculateCatchProbability({
+    catchRate: 45, types: ['Dark'], hpPercent: 50, level: 30, ball: 'dusk',
+    status: 'none', turn: 1, isNightOrCave: true, isWaterEncounter: false, alreadyOwned: false, genGroup: 'gen7',
+  });
+  assert.equal(duskGen6.ballMultiplier, 3.5);
+  assert.equal(duskGen7.ballMultiplier, 3);
+
   const run2v2 = createSoulLinkRun({
     presetId: 'platinum',
     mode: 'souldual_teams',
