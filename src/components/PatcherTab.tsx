@@ -1,23 +1,47 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   Download,
   ExternalLink,
   FileCode2,
+  FolderOpen,
   Layers,
   Sparkles,
   Upload,
 } from 'lucide-react';
 import { applyRomPatch } from '../core/patcher/romPatcher';
-import { CURATED_MODS } from '../core/universal/mods';
+import { CURATED_MODS, ModEntry, getModsForGame } from '../core/universal/mods';
 import { InfoCallout } from './Controls';
 
-export function PatcherTab({ serverOnline, xdeltaAvailable }: { serverOnline: boolean; xdeltaAvailable: boolean }) {
+const GAME_FILTER_PILLS: { id: string; label: string }[] = [
+  { id: 'auto', label: '🎯 Mi juego cargado' },
+  { id: 'all', label: 'Todos' },
+  { id: 'oras', label: '3DS · ORAS' },
+  { id: 'usum', label: '3DS · USUM' },
+  { id: 'swsh', label: 'Switch · SwSh' },
+  { id: 'platinum', label: 'NDS · Platino' },
+  { id: 'hgss', label: 'NDS · HGSS' },
+  { id: 'bw2', label: 'NDS · BW2' },
+  { id: 'emerald', label: 'GBA' },
+];
+
+export function PatcherTab({
+  serverOnline,
+  xdeltaAvailable,
+  detectedGameId,
+  detectedGameName,
+}: {
+  serverOnline: boolean;
+  xdeltaAvailable: boolean;
+  detectedGameId?: string | null;
+  detectedGameName?: string | null;
+}) {
   const [romFile, setRomFile] = useState<File | null>(null);
   const [patchFile, setPatchFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [gameFilter, setGameFilter] = useState<string>('auto');
   const [result, setResult] = useState<{
     format: string;
     fileName: string;
@@ -25,6 +49,12 @@ export function PatcherTab({ serverOnline, xdeltaAvailable }: { serverOnline: bo
     downloadUrl?: string;
     localBytes?: Uint8Array;
   } | null>(null);
+
+  const effectiveFilter = gameFilter === 'auto' ? detectedGameId || 'all' : gameFilter;
+  const { matched, others } = useMemo(() => {
+    if (effectiveFilter === 'all') return { matched: CURATED_MODS, others: [] as ModEntry[] };
+    return getModsForGame(effectiveFilter);
+  }, [effectiveFilter]);
 
   const handleApply = async () => {
     if (!romFile || !patchFile) return;
@@ -37,10 +67,9 @@ export function PatcherTab({ serverOnline, xdeltaAvailable }: { serverOnline: bo
       if (isXdelta) {
         if (!serverOnline || !xdeltaAvailable) {
           throw new Error(
-            'Los parches .xdelta necesitan el Servidor Universal en tu PC (haz doble clic en Iniciar_PokeRandomizer_Universal.bat). En modo offline solo funcionan .bps y .ips.'
+            'Los parches .xdelta necesitan el Servidor Universal en tu PC (abre PokeRandomizer Studio desde el Escritorio). En modo offline solo funcionan .bps y .ips.'
           );
         }
-        // Step 1: stream base ROM
         const r1 = await fetch('/api/patch/rom', {
           method: 'POST',
           headers: { 'X-Filename': encodeURIComponent(romFile.name) },
@@ -49,7 +78,6 @@ export function PatcherTab({ serverOnline, xdeltaAvailable }: { serverOnline: bo
         const j1 = await r1.json();
         if (!r1.ok) throw new Error(j1.error || 'Error subiendo ROM base');
 
-        // Step 2: stream xdelta patch
         const r2 = await fetch(`/api/patch/apply/${j1.uploadId}`, {
           method: 'POST',
           headers: { 'X-Filename': encodeURIComponent(patchFile.name) },
@@ -65,7 +93,6 @@ export function PatcherTab({ serverOnline, xdeltaAvailable }: { serverOnline: bo
           downloadUrl: j2.downloadUrl,
         });
       } else {
-        // Pure browser offline BPS / IPS
         const romBytes = new Uint8Array(await romFile.arrayBuffer());
         const patchBytes = new Uint8Array(await patchFile.arrayBuffer());
         const res = applyRomPatch(romBytes, patchBytes);
@@ -104,7 +131,93 @@ export function PatcherTab({ serverOnline, xdeltaAvailable }: { serverOnline: bo
 
   return (
     <div className="space-y-5">
-      {/* Universal Patcher */}
+      {/* 3DS QUICK GUIDE (so nobody ever wonders what to do with the .zip!) */}
+      <div className="rounded-2xl border border-cyan-500/35 bg-cyan-500/10 p-4 space-y-2">
+        <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-cyan-200">
+          <FolderOpen className="h-4 w-4 text-cyan-300 shrink-0" />
+          <span>¿Cómo se ponen los mods de 3DS (Zafiro Alfa / Rubí Omega / Ultrasol) en Citra / Azahar?</span>
+        </div>
+        <ol className="text-xs text-slate-200 space-y-1 list-decimal list-inside leading-relaxed">
+          <li>
+            <strong>Si solo randomizaste en el Paso 1 (LayeredFS `.zip`):</strong> NO necesitas bajar ningún otro mod. Abre Citra/Azahar con tu ROM base → clic derecho sobre el juego → <strong>"Abrir ubicación de mods"</strong> → descomprime ahí el `.zip` que descargaste (debe quedar la carpeta <code className="text-cyan-200">romfs/</code> adentro) y abre el juego normal.
+          </li>
+          <li>
+            <strong>Si generaste `.cxi` completo (LayeredFS desactivado):</strong> solo abre ese `.cxi` directo en Citra/Azahar sin tocar ninguna carpeta de mods.
+          </li>
+          <li>
+            <strong>Si además quieres poner un mod extra (ej. Sin Bordes / 60 FPS / hack de expansión):</strong> mira los compatibles con tu juego aquí abajo.
+          </li>
+        </ol>
+      </div>
+
+      {/* AUTO-MATCHED CURATED MODS HUB */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-500/15 text-violet-300 border border-violet-500/20">
+              <Sparkles className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-white">
+                Mods Disponibles {detectedGameName && gameFilter === 'auto' ? `para ${detectedGameName}` : '(Gen 3 a Gen 8)'}
+              </h2>
+              <p className="text-xs text-slate-400">
+                Reconoce automáticamente el juego que cargaste en el Paso 1 y te muestra sus mods compatibles con enlace oficial y pasos exactos.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Game filter pills */}
+        <div className="flex flex-wrap gap-1.5">
+          {GAME_FILTER_PILLS.map((pill) => {
+            const disabled = pill.id === 'auto' && !detectedGameId;
+            const active = gameFilter === pill.id || (pill.id === 'all' && gameFilter === 'auto' && !detectedGameId);
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                disabled={disabled}
+                onClick={() => setGameFilter(pill.id)}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-all disabled:opacity-40 ${
+                  active
+                    ? 'border-violet-400 bg-violet-500/25 text-white'
+                    : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {pill.id === 'auto' && detectedGameName ? `🎯 ${detectedGameName}` : pill.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {matched.length > 0 ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {matched.map((mod) => (
+              <ModCard key={mod.id} mod={mod} highlighted={Boolean(detectedGameId && mod.gameIds.includes(detectedGameId))} />
+            ))}
+          </div>
+        ) : (
+          <InfoCallout>
+            No hay mods específicos registrados para ese filtro todavía. Pulsa <strong>"Todos"</strong> arriba para ver el catálogo completo.
+          </InfoCallout>
+        )}
+
+        {others.length > 0 && effectiveFilter !== 'all' && (
+          <details className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+            <summary className="cursor-pointer text-xs font-bold text-slate-400 hover:text-slate-200">
+              Ver otros mods de otras generaciones ({others.length})
+            </summary>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3">
+              {others.map((mod) => (
+                <ModCard key={mod.id} mod={mod} highlighted={false} />
+              ))}
+            </div>
+          </details>
+        )}
+      </div>
+
+      {/* UNIVERSAL PATCHER (.XDELTA / .BPS / .IPS) */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5 space-y-4">
         <div className="flex items-start gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-300 border border-cyan-500/20">
@@ -112,11 +225,10 @@ export function PatcherTab({ serverOnline, xdeltaAvailable }: { serverOnline: bo
           </div>
           <div>
             <h2 className="text-base font-bold text-slate-100">
-              Parcheador Universal de Mods ({serverOnline && xdeltaAvailable ? '.XDELTA + .BPS + .IPS' : '.BPS + .IPS'})
+              Parcheador de Archivos ({serverOnline && xdeltaAvailable ? '.XDELTA + .BPS + .IPS' : '.BPS + .IPS'})
             </h2>
             <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
-              Aplica mods de mejora (Pokémon que te siguen, Tipo Hada, expansión de Pokémon/ataques/mentas) a tu ROM
-              base y luego pásala por la pestaña <strong>Randomizer</strong>.
+              Úsalo cuando un mod venga en formato parche (<code>.xdelta</code>, <code>.bps</code> o <code>.ips</code>) para aplicarlo sobre tu ROM base limpia.
             </p>
           </div>
         </div>
@@ -211,72 +323,70 @@ export function PatcherTab({ serverOnline, xdeltaAvailable }: { serverOnline: bo
           </div>
         )}
       </div>
+    </div>
+  );
+}
 
-      {/* Curated Mods Hub */}
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5 space-y-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-500/15 text-violet-300 border border-violet-500/20">
-            <Sparkles className="h-5 w-5" />
-          </div>
+function ModCard({ mod, highlighted }: { mod: ModEntry; highlighted: boolean }) {
+  return (
+    <div
+      className={`rounded-xl border p-3.5 flex flex-col justify-between gap-3 ${
+        highlighted
+          ? 'border-violet-400/50 bg-violet-500/10'
+          : 'border-slate-800 bg-slate-950/70'
+      }`}
+    >
+      <div className="space-y-2">
+        <div className="flex items-start justify-between gap-2">
           <div>
-            <h2 className="text-base font-bold text-white">Hub de Mods Compatibles (Gen 3 a Gen 7)</h2>
-            <p className="text-xs text-slate-400">
-              Mods hechos por la comunidad para añadir Pokémon que te siguen, Tipo Hada, expansiones de Pokédex, Mentas y mejoras QoL.
-            </p>
+            <div className="text-[11px] font-bold text-cyan-300">
+              {mod.gen} · {mod.format}
+            </div>
+            <h3 className="text-sm font-bold text-white">{mod.name}</h3>
+            <div className="text-[11px] text-slate-400">Base: {mod.baseGame}</div>
           </div>
+          <span
+            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold border ${
+              mod.randomizerCompatible === 'Completa'
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                : mod.randomizerCompatible === 'Parcial'
+                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                  : 'border-sky-500/40 bg-sky-500/15 text-sky-200'
+            }`}
+          >
+            {mod.randomizerCompatible}
+          </span>
         </div>
 
-        <InfoCallout>
-          Funciones de motor como <strong>Pokémon que te siguen</strong>, <strong>Mentas/Cápsulas Habilidad</strong> o{' '}
-          <strong>añadir los 1,025 Pokémon nuevos</strong> dependen del código de cada juego. El mejor flujo es parchear
-          primero tu ROM con uno de estos mods oficiales y luego randomizarla aquí.
-        </InfoCallout>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {CURATED_MODS.map((mod) => (
-            <div
-              key={mod.id}
-              className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 flex flex-col justify-between gap-3"
+        <div className="flex flex-wrap gap-1">
+          {mod.features.map((f, i) => (
+            <span
+              key={i}
+              className="rounded-md bg-slate-900 border border-slate-800 px-2 py-0.5 text-[10px] text-slate-300"
             >
-              <div className="space-y-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-[11px] font-bold text-cyan-300">{mod.gen}</div>
-                    <h3 className="text-sm font-bold text-white">{mod.name}</h3>
-                    <div className="text-[11px] text-slate-500">Base: {mod.baseGame}</div>
-                  </div>
-                  <span
-                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold border ${
-                      mod.randomizerCompatible === 'Completa'
-                        ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-                        : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
-                    }`}
-                  >
-                    {mod.randomizerCompatible}
-                  </span>
-                </div>
-                <ul className="space-y-1 text-xs text-slate-300">
-                  {mod.features.map((f, i) => (
-                    <li key={i} className="flex items-center gap-1.5">
-                      <span className="h-1.5 w-1.5 rounded-full bg-violet-400 shrink-0" />
-                      <span>{f}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-              <a
-                href={mod.officialUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:border-violet-400 px-3 py-1.5 text-xs font-bold text-slate-200 transition-colors"
-              >
-                <span>Ver página oficial ({mod.format})</span>
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
-            </div>
+              {f}
+            </span>
           ))}
         </div>
+
+        <div className="rounded-lg border border-slate-800/90 bg-slate-950/80 p-2.5 space-y-1 text-[11px] text-slate-300">
+          <div className="font-bold text-slate-200">Cómo instalarlo:</div>
+          {mod.installSteps.map((s, i) => (
+            <div key={i}>• {s}</div>
+          ))}
+          <div className="text-cyan-300 pt-1">💡 {mod.withRandomizerNote}</div>
+        </div>
       </div>
+
+      <a
+        href={mod.officialUrl}
+        target="_blank"
+        rel="noreferrer"
+        className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/15 hover:bg-violet-500/25 px-3 py-2 text-xs font-bold text-violet-100 transition-colors"
+      >
+        <ExternalLink className="h-3.5 w-3.5" />
+        <span>Ir a Descarga Oficial</span>
+      </a>
     </div>
   );
 }

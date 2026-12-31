@@ -30,7 +30,7 @@ export interface ParsedGuideData {
   shareCode: string;
   generatedAt: string;
   starters: string[];
-  levelCaps: { leader: string; cap: number; hasMega?: boolean }[];
+  levelCaps: { leader: string; cap: number; hasMega?: boolean; pokemonCount?: number }[];
   appliedTweaks: string[];
   overviewLines: string[];
   evolutionChanges: EvolutionChangeEntry[];
@@ -342,12 +342,29 @@ export function parseGuideFromLog(
     if (s.abilitiesMode === 'random' && !s.abilitiesFollowMegas) qolSummary.push('Habilidades de Mega Evoluciones aleatorias independientes');
   }
 
-  // Subtle Mega-only boss hints (NEVER spoils trainer's main type or team!)
+  // Subtle Mega-only & Boss Team Size hints (NEVER spoils trainer's main type or species!)
   const trainerLines = sectionBuckets.get('TRPK')?.lines || [];
   if (trainerLines.length > 0 && levelCaps.length > 0) {
     const megaRegex = /@\s*[A-Za-z]+(?:ite(?:\s+[XY])?|Red Orb|Blue Orb)\b|\(Mega\)/i;
     for (let i = 0; i < trainerLines.length; i++) {
       const line = trainerLines[i];
+      const lowerLine = line.toLowerCase();
+      // Extract actual boss team size from UPR-FVX trainer summary lines (e.g. "#12 (Leader Roxanne) - Lv14 ..., Lv14 ...")
+      const lvMatches = line.match(/\bLv\.?\s*\d+/gi);
+      if (lvMatches && lvMatches.length >= 1 && lvMatches.length <= 6) {
+        for (const cap of levelCaps) {
+          const leaderTokens = cap.leader
+            .split(/[()—/-]+/)
+            .map((t) => t.trim().toLowerCase())
+            .filter((t) => t.length >= 3);
+          if (leaderTokens.some((tok) => lowerLine.includes(tok))) {
+            const capObj = cap as { leader: string; cap: number; hasMega?: boolean; pokemonCount?: number };
+            if (!capObj.pokemonCount || lvMatches.length > capObj.pokemonCount) {
+              capObj.pokemonCount = lvMatches.length;
+            }
+          }
+        }
+      }
       if (!megaRegex.test(line)) continue;
       // Look backward up to 8 lines for the trainer header matching one of our level cap leaders
       const ctxWindow = trainerLines.slice(Math.max(0, i - 8), i + 1).join(' ').toLowerCase();
@@ -600,7 +617,10 @@ function renderCaps() {
   capsGrid.innerHTML = DATA.levelCaps.map((c, i) => \`
     <div class="cap-row \${doneCaps[i] ? 'done' : ''}" data-idx="\${i}">
       <span>\${doneCaps[i] ? '✅' : '⬜'} \${c.leader} \${c.hasMega ? '<span style="margin-left:6px;font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(217,70,239,.2);border:1px solid rgba(217,70,239,.45);color:#f0abfc;">🧬 Tiene Mega</span>' : ''}</span>
-      <span class="cap-lv">Nv. \${c.cap}</span>
+      <span style="display:flex;align-items:center;gap:6px;">
+        \${c.pokemonCount ? '<span style="font-size:11px;font-weight:700;padding:2px 7px;border-radius:999px;background:rgba(56,189,248,.16);border:1px solid rgba(56,189,248,.35);color:#bae6fd;">' + c.pokemonCount + ' Pokémon</span>' : ''}
+        <span class="cap-lv">Nv. \${c.cap}</span>
+      </span>
     </div>\`).join('');
   capsGrid.querySelectorAll('.cap-row').forEach(el => {
     el.addEventListener('click', () => {

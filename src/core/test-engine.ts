@@ -11,8 +11,9 @@ import { PT_FRIENDSHIP_EVO_PREFIX, PT_TM_DATA_PREFIX } from './platinum/romConfi
 import { calculateCatchProbability } from './universal/catchCalculator';
 import { calculateCritSurvival, estimatePokemonStat } from './universal/damageCalculator';
 import { generateAntiSpoilerGuideHtml, parseGuideFromLog } from './universal/guideGenerator';
-import { computeAdjustedCap, GAME_LEVEL_CAPS } from './universal/levelCaps';
+import { computeAdjustedBossCount, computeAdjustedCap, GAME_LEVEL_CAPS } from './universal/levelCaps';
 import { LOCKE_GAME_PRESETS } from './universal/lockeRoutes';
+import { getModsForGame } from './universal/mods';
 import {
   buildTestPk4,
   buildTestPk5,
@@ -75,7 +76,16 @@ function testUniversalSettingsAndEncoder() {
   // Verify level cap calculator
   assert.equal(computeAdjustedCap(14, 13), 16);
   assert.equal(computeAdjustedCap(50, 1), 51);
-  console.log('✓ Universal Settings, PRS2 codec, UPR-FVX encoder & Level Caps passed');
+  // Verify boss team size calculator (strictly capped at 6, Totems stay at 1)
+  assert.equal(computeAdjustedBossCount(2, 2), 4);
+  assert.equal(computeAdjustedBossCount(5, 2), 6, 'Boss team size must cap strictly at 6');
+  assert.equal(computeAdjustedBossCount(1, 3), 1, 'Totem single-boss encounters stay at 1');
+
+  // Verify game-matched mods lookup
+  const orasMods = getModsForGame('oras');
+  assert.ok(orasMods.matched.length >= 2, 'ORAS must auto-match curated 3DS mods');
+  assert.ok(orasMods.matched.every((m) => m.gameIds.includes('oras')));
+  console.log('✓ Universal Settings, PRS2 codec, UPR-FVX encoder, Level Caps, Boss Counts & Mods passed');
 }
 
 function testShowdownExporter() {

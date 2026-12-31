@@ -1,20 +1,33 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, ShieldAlert, Trophy } from 'lucide-react';
-import { GAME_LEVEL_CAPS, computeAdjustedCap } from '../core/universal/levelCaps';
+import {
+  GAME_LEVEL_CAPS,
+  computeAdjustedBossCount,
+  computeAdjustedCap,
+} from '../core/universal/levelCaps';
 import { InfoCallout } from './Controls';
 
 export function LevelCapsTab({
   trainerLevelModifierPct,
+  bossExtraPokemon,
   liveRomCaps,
   defaultGameId,
 }: {
   trainerLevelModifierPct: number;
-  liveRomCaps: { leader: string; cap: number }[];
+  bossExtraPokemon: number;
+  liveRomCaps: { leader: string; cap: number; pokemonCount?: number }[];
   defaultGameId: string | null;
 }) {
-  const [selectedGame, setSelectedGame] = useState<string>(defaultGameId || 'platinum');
+  const [selectedGame, setSelectedGame] = useState<string>(defaultGameId || 'oras');
   const [completed, setCompleted] = useState<Record<string, boolean>>({});
   const [partyLevels, setPartyLevels] = useState<number[]>([14, 14, 13, 12, 12, 11]);
+
+  // Auto-sync selected game preset whenever the user loads a different ROM in Step 1
+  useEffect(() => {
+    if (defaultGameId && GAME_LEVEL_CAPS.some((g) => g.id === defaultGameId)) {
+      setSelectedGame(defaultGameId);
+    }
+  }, [defaultGameId]);
 
   const useLive = liveRomCaps.length > 0;
   const preset = useMemo(
@@ -24,20 +37,31 @@ export function LevelCapsTab({
 
   const rows = useMemo(() => {
     if (useLive) {
-      return liveRomCaps.map((c, idx) => ({
-        id: `live_${idx}`,
-        label: `Jefe #${idx + 1}`,
-        leader: c.leader,
-        cap: c.cap,
-      }));
+      return liveRomCaps.map((c, idx) => {
+        const presetMatch = preset.caps[idx];
+        const baseCount = presetMatch?.baseCount;
+        const count =
+          c.pokemonCount ??
+          (baseCount ? computeAdjustedBossCount(baseCount, bossExtraPokemon) : undefined);
+        return {
+          id: `live_${idx}`,
+          label: `Jefe #${idx + 1}`,
+          leader: c.leader,
+          cap: c.cap,
+          baseCount,
+          pokemonCount: count,
+        };
+      });
     }
     return preset.caps.map((c) => ({
       id: c.id,
       label: c.label,
       leader: c.leader,
       cap: computeAdjustedCap(c.baseCap, trainerLevelModifierPct),
+      baseCount: c.baseCount,
+      pokemonCount: computeAdjustedBossCount(c.baseCount, bossExtraPokemon),
     }));
-  }, [useLive, liveRomCaps, preset, trainerLevelModifierPct]);
+  }, [useLive, liveRomCaps, preset, trainerLevelModifierPct, bossExtraPokemon]);
 
   const nextBoss = rows.find((r) => !completed[r.id]) ?? rows[rows.length - 1];
   const violatingSlots = partyLevels
@@ -53,11 +77,11 @@ export function LevelCapsTab({
               <Trophy className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-white">Level Caps &amp; Validador Antitrampas Nuzlocke</h2>
+              <h2 className="text-base font-bold text-white">Level Caps &amp; Cantidad de Pokémon por Jefe</h2>
               <p className="text-xs text-slate-400">
                 {useLive
                   ? 'Mostrando los Level Caps EXACTOS extraídos de tu última ROM randomizada.'
-                  : `Ajustados automáticamente a tu escalado de entrenadores (${trainerLevelModifierPct >= 0 ? '+' : ''}${trainerLevelModifierPct}%).`}
+                  : `Ajustados a tu escalado (${trainerLevelModifierPct >= 0 ? '+' : ''}${trainerLevelModifierPct}%) y +${bossExtraPokemon} Pokémon a jefes (máx. 6).`}
               </p>
             </div>
           </div>
@@ -81,7 +105,7 @@ export function LevelCapsTab({
         </div>
 
         <InfoCallout>
-          <strong>Nota técnica:</strong> Bloquear un combate dentro del código ASM de la ROM cambia en cada juego y no existe de forma universal en Gen 1–7. Este validador te calcula los <strong>Level Caps exactos</strong> (incluso cuando cambias el % de nivel) y verifica al instante si tu equipo cumple la regla antes de entrar al Gimnasio.
+          Los <strong>Level Caps</strong> y la <strong>cantidad de Pokémon de cada Líder/Jefe</strong> se actualizan automáticamente según el porcentaje de nivel y los <strong>Pokémon extra (+1/+2/...)</strong> que configuraste en el Randomizer (con tope estricto de 6 Pokémon).
         </InfoCallout>
 
         {/* Party level anti-cheat checker */}
@@ -98,8 +122,15 @@ export function LevelCapsTab({
                 <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
                   Próximo Desafío: {nextBoss.leader}
                 </div>
-                <div className="text-lg font-extrabold text-white">
-                  Tope Máximo Permitido: <span className="text-amber-300">Nv. {nextBoss.cap}</span>
+                <div className="text-lg font-extrabold text-white flex flex-wrap items-center gap-2">
+                  <span>
+                    Tope Máximo: <span className="text-amber-300">Nv. {nextBoss.cap}</span>
+                  </span>
+                  {nextBoss.pokemonCount && (
+                    <span className="rounded-full bg-sky-500/20 border border-sky-400/40 px-2.5 py-0.5 text-xs font-bold text-sky-200">
+                      {nextBoss.pokemonCount} Pokémon en su equipo
+                    </span>
+                  )}
                 </div>
               </div>
               {violatingSlots.length > 0 ? (
@@ -154,6 +185,10 @@ export function LevelCapsTab({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {rows.map((row) => {
             const done = !!completed[row.id];
+            const addedExtra =
+              row.baseCount !== undefined &&
+              row.pokemonCount !== undefined &&
+              row.pokemonCount > row.baseCount;
             return (
               <button
                 key={row.id}
@@ -171,9 +206,27 @@ export function LevelCapsTab({
                     {row.leader}
                   </div>
                 </div>
-                <span className="shrink-0 rounded-lg bg-amber-500/15 border border-amber-500/30 px-2.5 py-1 text-xs font-extrabold text-amber-200 tabular-nums">
-                  Cap Nv. {row.cap}
-                </span>
+                <div className="shrink-0 flex items-center gap-1.5">
+                  {row.pokemonCount && (
+                    <span
+                      className={`rounded-lg border px-2 py-1 text-[11px] font-bold tabular-nums ${
+                        addedExtra
+                          ? 'bg-sky-500/20 border-sky-400/40 text-sky-200'
+                          : 'bg-slate-900 border-slate-700 text-slate-300'
+                      }`}
+                      title={
+                        addedExtra
+                          ? `Original: ${row.baseCount} Pokémon → Con +${bossExtraPokemon} extra: ${row.pokemonCount} Pokémon`
+                          : `${row.pokemonCount} Pokémon en su equipo`
+                      }
+                    >
+                      {addedExtra ? `${row.baseCount}→${row.pokemonCount} Pkmn` : `${row.pokemonCount} Pkmn`}
+                    </span>
+                  )}
+                  <span className="rounded-lg bg-amber-500/15 border border-amber-500/30 px-2.5 py-1 text-xs font-extrabold text-amber-200 tabular-nums">
+                    Nv. {row.cap}
+                  </span>
+                </div>
               </button>
             );
           })}

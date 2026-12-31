@@ -68,27 +68,28 @@ const STATUS_META: Record<EncounterStatus, { label: string; color: string; short
   dupes: { label: 'Dupes', color: 'border-violet-500/40 bg-violet-500/10 text-violet-200', short: 'Dupes' },
 };
 
-function loadRuns(defaultSeed: string): SoulLinkRun[] {
+function loadRuns(): SoulLinkRun[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
         const migrated = parsed.map(migrateLegacyRun).filter(Boolean) as SoulLinkRun[];
-        if (migrated.length > 0) return migrated;
+        // Clean out old untouched phantom default Platinum run if it has zero Pokémon logged
+        return migrated.filter((r) => {
+          const isOldPhantom =
+            r.name === 'Dualocke Principal' &&
+            r.gameId === 'platinum' &&
+            r.duels.length === 0 &&
+            r.encounters.every((e) => e.status === 'pending' && e.slots.every((s) => !s.species.trim()));
+          return !isOldPhantom;
+        });
       }
     }
   } catch {
     // ignore storage errors
   }
-  return [
-    createSoulLinkRun({
-      presetId: 'platinum',
-      name: 'Dualocke Principal',
-      seed: defaultSeed,
-      playerNames: ['Jugador 1', 'Jugador 2'],
-    }),
-  ];
+  return [];
 }
 
 type TrackerSubTab = 'routes' | 'coverage' | 'duels' | 'hof';
@@ -100,6 +101,7 @@ export function LockeTrackerTab({
   lastSpoilerText,
   serverOnline,
   lanBaseUrl,
+  defaultGameId,
   initialRoomCode,
   initialPlayerName,
   onApplyPlayerSeed,
@@ -111,21 +113,25 @@ export function LockeTrackerTab({
   lastSpoilerText: string;
   serverOnline: boolean;
   lanBaseUrl: string;
+  defaultGameId?: string | null;
   initialRoomCode?: string;
   initialPlayerName?: string;
   onApplyPlayerSeed: (seed: string) => void;
   onSendTeamToShowdown: (team: ShowdownMon[]) => void;
 }) {
   const [subTab, setSubTab] = useState<TrackerSubTab>('routes');
-  const [runs, setRuns] = useState<SoulLinkRun[]>(() => loadRuns(currentSeed));
+  const [runs, setRuns] = useState<SoulLinkRun[]>(() => loadRuns());
   const [activeRunId, setActiveRunId] = useState<string>(() => runs[0]?.id || '');
+  const [showCreator, setShowCreator] = useState<boolean>(false);
 
   // Filters & creation form
   const [filter, setFilter] = useState<'all' | 'routes' | 'events' | EncounterStatus>('all');
   const [search, setSearch] = useState('');
   const [customRoute, setCustomRoute] = useState('');
-  const [newGameId, setNewGameId] = useState('platinum');
-  const [newMode, setNewMode] = useState<RunMode>('soullink');
+  const [newGameId, setNewGameId] = useState(
+    defaultGameId && LOCKE_GAME_PRESETS.some((g) => g.id === defaultGameId) ? defaultGameId : 'oras'
+  );
+  const [newMode, setNewMode] = useState<RunMode>('dual');
   const [newPlayerCount, setNewPlayerCount] = useState<1 | 2 | 3 | 4>(2);
   const [newDistinctSeeds, setNewDistinctSeeds] = useState(true);
   const [newPlayerNames, setNewPlayerNames] = useState<string[]>(['Jugador 1', 'Jugador 2', 'Jugador 3', 'Jugador 4']);
@@ -137,6 +143,7 @@ export function LockeTrackerTab({
   // Co-op real-time SSE room state (with Team-Scoped Channels for SoulDual 2v2!)
   const [roomCode, setRoomCode] = useState<string>('');
   const [joinInput, setJoinInput] = useState<string>(initialRoomCode || '');
+  const [joinMyNameInput, setJoinMyNameInput] = useState<string>(initialPlayerName || '');
   const [myCoopName, setMyCoopName] = useState<string>(initialPlayerName || 'Jugador 1');
   const [onlineCount, setOnlineCount] = useState<number>(0);
   const [combatAlertsByScope, setCombatAlertsByScope] = useState<Record<string, CoopCombatAlert | null>>({});
@@ -176,10 +183,24 @@ export function LockeTrackerTab({
     }
   }, [runs]);
 
-  const activeRun = useMemo(
-    () => runs.find((r) => r.id === activeRunId) || runs[0],
+  const activeRun: SoulLinkRun | null = useMemo(
+    () => runs.find((r) => r.id === activeRunId) || runs[0] || null,
     [runs, activeRunId]
   );
+
+  // Keep default game synced when user loads a ROM in Step 1
+  useEffect(() => {
+    if (defaultGameId && LOCKE_GAME_PRESETS.some((g) => g.id === defaultGameId)) {
+      setNewGameId(defaultGameId);
+    }
+  }, [defaultGameId]);
+
+  // Keep subTab valid when switching between modes (e.g. solo/soullink don't show Duals tab)
+  useEffect(() => {
+    if (activeRun && subTab === 'duels' && !RUN_MODE_META[activeRun.mode].hasDuels) {
+      setSubTab('routes');
+    }
+  }, [activeRun?.mode, subTab]);
 
   const spoilerMap = useMemo(
     () => parseSpoilerLogForShowdown(lastSpoilerText || ''),
@@ -187,17 +208,23 @@ export function LockeTrackerTab({
   );
 
   const currentCap = activeCaps[Math.min(capIdx, Math.max(0, activeCaps.length - 1))] || null;
-  const activePlayer = activeRun.players[Math.min(selectedPlayerIdx, activeRun.players.length - 1)] || activeRun.players[0];
+  const fallbackPlayer = { id: 'p1', name: 'Jugador 1', color: '#8b5cf6', teamId: 'p1', teamName: 'Jugador 1' };
+  const activePlayer =
+    (activeRun &&
+      (activeRun.players[Math.min(selectedPlayerIdx, Math.max(0, activeRun.players.length - 1))] ||
+        activeRun.players[0])) ||
+    fallbackPlayer;
 
   // Channel Scope: isolates Equipo A vs Equipo B inside 1 Central Server when in SoulDual 2v2!
   const activeScope =
-    activeRun.mode === 'souldual_teams'
+    activeRun?.mode === 'souldual_teams'
       ? activePlayer.teamId
-      : activeRun.mode === 'soullink'
+      : activeRun?.mode === 'soullink'
         ? 'coop'
         : 'global';
 
   const visiblePlayers = useMemo(() => {
+    if (!activeRun) return [];
     if (activeRun.mode === 'souldual_teams' && privateTeamView) {
       return activeRun.players.filter((p) => p.teamId === activePlayer.teamId);
     }
@@ -222,12 +249,13 @@ export function LockeTrackerTab({
         : null;
 
   const alertTargetPlayers = useMemo(() => {
+    if (!activeRun) return [];
     if (!combatAlert) return activeRun.players;
     if (combatAlert.targetTeamId === 'teamA' || combatAlert.targetTeamId === 'teamB') {
       return activeRun.players.filter((p) => p.teamId === combatAlert.targetTeamId);
     }
     return activeRun.players;
-  }, [combatAlert, activeRun.players]);
+  }, [combatAlert, activeRun]);
 
   // Push state to Co-op Room whenever local activeRun changes (unless it came from SSE)
   const pushCoopState = async (nextRun: SoulLinkRun) => {
@@ -244,6 +272,7 @@ export function LockeTrackerTab({
   };
 
   const updateRun = (updater: (r: SoulLinkRun) => SoulLinkRun) => {
+    if (!activeRun) return;
     setRuns((prev) =>
       prev.map((r) => {
         if (r.id !== activeRun.id) return r;
@@ -352,37 +381,38 @@ export function LockeTrackerTab({
     const base = lanBaseUrl || window.location.origin;
     const url = roomCode
       ? `${base}/?room=${encodeURIComponent(roomCode)}&player=${encodeURIComponent(playerName)}`
-      : `${base}/?seed=${encodeURIComponent(playerSeed || activeRun.seed)}&code=${encodeURIComponent(shareCode)}`;
+      : `${base}/?seed=${encodeURIComponent(playerSeed || activeRun?.seed || currentSeed)}&code=${encodeURIComponent(shareCode)}`;
     try {
       await navigator.clipboard.writeText(url);
-      setFeedback(`📋 Link para ${playerName} copiado (semilla: ${playerSeed || activeRun.seed}, mismas reglas).`);
+      setFeedback(`📋 Link para ${playerName} copiado (semilla: ${playerSeed || activeRun?.seed || currentSeed}, mismas reglas).`);
       setTimeout(() => setFeedback(null), 3000);
     } catch {
       setFeedback(`Link para ${playerName}: ${url}`);
     }
   };
 
-  const handleSpinWheel = () => {
-    if (wheelOptions.length === 0 || wheelSpinning) return;
-    setWheelSpinning(true);
-    let ticks = 0;
-    const timer = setInterval(() => {
-      const pick = wheelOptions[Math.floor(Math.random() * wheelOptions.length)];
-      setWheelResult(pick);
-      ticks++;
-      if (ticks >= 14) {
-        clearInterval(timer);
-        setWheelSpinning(false);
-        setDuelNotes((prev) => (prev ? `${prev} · Ruleta: ${pick}` : `Ruleta: ${pick}`));
+  const handleJoinCoopRoom = async () => {
+    const cleanCode = joinInput.trim().toUpperCase();
+    if (!cleanCode) return;
+    const chosenName = joinMyNameInput.trim();
+    if (chosenName && serverOnline) {
+      try {
+        const resp = await fetch(`/api/coop/${encodeURIComponent(cleanCode)}/join-player`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: chosenName }),
+        });
+        if (resp.ok) {
+          setMyCoopName(chosenName);
+        }
+      } catch {
+        // continue connecting SSE
       }
-    }, 85);
-  };
-
-  const handleJoinCoopRoom = () => {
-    if (!joinInput.trim()) return;
-    setMyCoopName(activePlayer.name);
-    connectRoomStream(joinInput.trim().toUpperCase());
-    setFeedback(`Conectado a la sala ${joinInput.trim().toUpperCase()}.`);
+    } else if (activePlayer) {
+      setMyCoopName(activePlayer.name);
+    }
+    connectRoomStream(cleanCode);
+    setFeedback(`Conectado a la sala ${cleanCode}${chosenName ? ` como ${chosenName}` : ''}.`);
   };
 
   const triggerCombatAlert = async (kind: 'route_trainer' | 'gym_boss' | 'duel') => {
@@ -619,7 +649,24 @@ export function LockeTrackerTab({
     }));
   };
 
+  const handleSpinWheel = () => {
+    if (wheelOptions.length === 0 || wheelSpinning) return;
+    setWheelSpinning(true);
+    let ticks = 0;
+    const timer = setInterval(() => {
+      const pick = wheelOptions[Math.floor(Math.random() * wheelOptions.length)];
+      setWheelResult(pick);
+      ticks++;
+      if (ticks >= 14) {
+        clearInterval(timer);
+        setWheelSpinning(false);
+        setDuelNotes((prev) => (prev ? `${prev} · Ruleta: ${pick}` : `Ruleta: ${pick}`));
+      }
+    }, 85);
+  };
+
   const handleApplyFaintChainDeathFromLive = (playerId: string, species: string) => {
+    if (!activeRun) return;
     const matchedEnc = activeRun.encounters.find((e) =>
       e.slots.some(
         (s) => s.playerId === playerId && s.species.trim().toLowerCase() === species.trim().toLowerCase()
@@ -634,10 +681,12 @@ export function LockeTrackerTab({
   };
 
   const handleChainDeathClick = (encId: string, playerId: string) => {
+    if (!activeRun) return;
     const cause = combatAlert?.active ? combatAlert.routeOrBoss : 'combate';
     updateRun((r) => applyChainDeath(r, encId, playerId, cause));
+    const hasChain = RUN_MODE_META[activeRun.mode].hasChainDeath;
     setFeedback(
-      activeRun.players.length > 1
+      hasChain && activeRun.players.length > 1
         ? '💀 Muerte en cadena aplicada: toda la pareja/trío vinculado de esa ruta pasó a Caído.'
         : '💀 Pokémon marcado como Caído.'
     );
@@ -645,6 +694,7 @@ export function LockeTrackerTab({
   };
 
   const stats = useMemo(() => {
+    if (!activeRun) return { team: [], box: [], dead: [], pending: [], overCap: [] };
     const list = activeRun.encounters;
     const team = list.filter((e) => e.status === 'team');
     const box = list.filter((e) => e.status === 'box');
@@ -669,6 +719,7 @@ export function LockeTrackerTab({
   }, [activeRun, currentCap]);
 
   const missingPresetCount = useMemo(() => {
+    if (!activeRun) return 0;
     const preset = LOCKE_GAME_PRESETS.find((g) => g.id === activeRun.gameId);
     if (!preset) return 0;
     const have = new Set(
@@ -686,6 +737,7 @@ export function LockeTrackerTab({
   }, [activeRun]);
 
   const visibleEncounters = useMemo(() => {
+    if (!activeRun) return [];
     const q = search.trim().toLowerCase();
     return activeRun.encounters.filter((e) => {
       if (filter === 'routes' && (isEventEncounter(e.route, e.kind) || isShinyEncounter(e.route, e.kind))) return false;
@@ -713,6 +765,8 @@ export function LockeTrackerTab({
     setRuns((prev) => [next, ...prev]);
     setActiveRunId(next.id);
     setSelectedPlayerIdx(0);
+    setShowCreator(false);
+    setSubTab('routes');
     setFeedback(`Nueva partida "${next.name}" (${RUN_MODE_META[next.mode].label}) creada.`);
     setTimeout(() => setFeedback(null), 2500);
   };
@@ -929,6 +983,7 @@ export function LockeTrackerTab({
 
   const duelWinsByPlayer = useMemo(() => {
     const map = new Map<string, number>();
+    if (!activeRun) return map;
     for (const p of activeRun.players) map.set(p.id, 0);
     for (const d of activeRun.duels) {
       map.set(d.winnerPlayerId, (map.get(d.winnerPlayerId) || 0) + 1);
@@ -936,22 +991,238 @@ export function LockeTrackerTab({
     return map;
   }, [activeRun]);
 
+  // Shared Creator Form (rendered ONLY in Empty State OR when user clicks "+ Nueva partida")
+  const renderRunCreator = () => (
+    <div className="rounded-xl border border-violet-500/35 bg-slate-950/85 p-4 space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <label className="text-xs font-extrabold uppercase tracking-wider text-violet-300">
+          Crear Nueva Partida (elige modalidad y juego)
+        </label>
+        {activeRun && (
+          <button
+            type="button"
+            onClick={() => setShowCreator(false)}
+            className="text-[11px] font-bold text-slate-400 hover:text-white"
+          >
+            Cerrar
+          </button>
+        )}
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+        {(Object.keys(RUN_MODE_META) as RunMode[]).map((m) => (
+          <button
+            key={m}
+            type="button"
+            onClick={() => {
+              setNewMode(m);
+              if (m === 'solo') setNewPlayerCount(1);
+              else if (m === 'souldual_teams') setNewPlayerCount(4);
+              else if (newPlayerCount < 2) setNewPlayerCount(2);
+            }}
+            className={`rounded-lg border px-3 py-2 text-left transition-all ${
+              newMode === m
+                ? 'border-violet-400 bg-violet-500/20 text-white'
+                : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700'
+            }`}
+          >
+            <div className="text-xs font-extrabold">{RUN_MODE_META[m].label}</div>
+            <div className="text-[10px] opacity-80">{RUN_MODE_META[m].badge}</div>
+          </button>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          value={newGameId}
+          onChange={(e) => setNewGameId(e.target.value)}
+          className="flex-1 min-w-[160px] rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white outline-none"
+        >
+          {LOCKE_GAME_PRESETS.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}
+            </option>
+          ))}
+        </select>
+        {(newMode === 'dual' || newMode === 'soullink') && (
+          <select
+            value={newPlayerCount}
+            onChange={(e) => setNewPlayerCount(Number(e.target.value) as 2 | 3 | 4)}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs font-bold text-violet-200 outline-none"
+          >
+            <option value={2}>2 Jugadores</option>
+            <option value={3}>3 Jugadores</option>
+            <option value={4}>4 Jugadores</option>
+          </select>
+        )}
+        {newMode !== 'solo' && (
+          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={newDistinctSeeds}
+              onChange={(e) => setNewDistinctSeeds(e.target.checked)}
+            />
+            <span>Semilla propia</span>
+          </label>
+        )}
+        <button
+          type="button"
+          onClick={handleCreateRun}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 px-4 py-2 text-xs font-extrabold text-white"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          <span>Crear Partida</span>
+        </button>
+      </div>
+      {newMode === 'souldual_teams' && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <input
+            value={newTeamNames[0]}
+            onChange={(e) => setNewTeamNames([e.target.value, newTeamNames[1]])}
+            placeholder="Nombre Equipo A (P1+P2)"
+            className="flex-1 min-w-[120px] rounded-lg border border-violet-500/40 bg-slate-900 px-2 py-1 text-[11px] font-bold text-violet-200"
+          />
+          <input
+            value={newTeamNames[1]}
+            onChange={(e) => setNewTeamNames([newTeamNames[0], e.target.value])}
+            placeholder="Nombre Equipo B (P3+P4)"
+            className="flex-1 min-w-[120px] rounded-lg border border-amber-500/40 bg-slate-900 px-2 py-1 text-[11px] font-bold text-amber-200"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const res = shuffleSoulDualTeams(newPlayerNames, currentSeed, newDistinctSeeds, newTeamNames);
+              setNewPlayerNames(res.shuffledNames);
+            }}
+            className="inline-flex items-center gap-1 rounded-lg bg-fuchsia-600 hover:bg-fuchsia-500 px-2.5 py-1 text-[11px] font-bold text-white"
+          >
+            <RefreshCw className="h-3 w-3" /> Reroll
+          </button>
+        </div>
+      )}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+        {Array.from({ length: newMode === 'solo' ? 1 : newMode === 'souldual_teams' ? 4 : newPlayerCount }).map((_, idx) => (
+          <input
+            key={idx}
+            value={newPlayerNames[idx]}
+            onChange={(e) => {
+              const copy = [...newPlayerNames];
+              copy[idx] = e.target.value;
+              setNewPlayerNames(copy);
+            }}
+            placeholder={idx === 0 ? 'Tu nombre' : `Jugador ${idx + 1} (o lo pone él)`}
+            className="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-[11px] text-white outline-none"
+          />
+        ))}
+      </div>
+    </div>
+  );
+
+  // CLEAN EMPTY STATE — never invents a phantom Platinum run!
+  if (!activeRun) {
+    return (
+      <div className="space-y-4">
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 space-y-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
+              <Heart className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-white">Modos &amp; Seguimiento Locke</h2>
+              <p className="text-xs text-slate-400">
+                Aún no tienes una partida activa aquí. Crea una partida nueva para tu juego o únete a la sala de tus amigos.
+              </p>
+            </div>
+          </div>
+
+          {feedback && <InfoCallout tone="success">{feedback}</InfoCallout>}
+
+          {serverOnline && (
+            <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 space-y-2">
+              <div className="text-xs font-extrabold text-emerald-200">
+                🔗 ¿Te pasaron un código de Sala? Únete poniendo tu propio nombre:
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  value={joinInput}
+                  onChange={(e) => setJoinInput(e.target.value.toUpperCase())}
+                  placeholder="Código SL-XXXX"
+                  className="w-36 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono uppercase text-white outline-none focus:border-emerald-400"
+                />
+                <input
+                  value={joinMyNameInput}
+                  onChange={(e) => setJoinMyNameInput(e.target.value)}
+                  placeholder="Tu nombre"
+                  className="flex-1 min-w-[140px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-bold text-white outline-none focus:border-emerald-400"
+                />
+                <button
+                  type="button"
+                  disabled={!joinInput.trim()}
+                  onClick={handleJoinCoopRoom}
+                  className="rounded-lg bg-emerald-500 hover:bg-emerald-400 px-4 py-2 text-xs font-extrabold text-slate-950 disabled:opacity-40"
+                >
+                  Entrar a Sala
+                </button>
+              </div>
+            </div>
+          )}
+
+          {renderRunCreator()}
+
+          <div className="flex items-center justify-end">
+            <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 hover:border-slate-500 px-3 py-1.5 text-xs font-bold text-slate-300">
+              <Upload className="h-3.5 w-3.5" />
+              <span>Importar respaldo (.json)</span>
+              <input
+                type="file"
+                accept=".json"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) handleImportJson(f);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const modeMeta = RUN_MODE_META[activeRun.mode];
+  const isSoloMode = activeRun.mode === 'solo';
+  const hasDuelsTab = modeMeta.hasDuels;
+  const hasSoulLinkFeatures = modeMeta.hasChainDeath;
+
+  const visibleSubTabs: { id: TrackerSubTab; label: string; icon: React.ReactNode }[] = [
+    {
+      id: 'routes',
+      label: isSoloMode ? 'Rutas' : hasSoulLinkFeatures ? 'Rutas y Vínculos' : 'Rutas y Equipo',
+      icon: <Link2 className="h-3.5 w-3.5" />,
+    },
+    { id: 'coverage', label: 'Debilidades', icon: <Shield className="h-3.5 w-3.5" /> },
+    ...(hasDuelsTab
+      ? [{ id: 'duels' as const, label: `Duals (${activeRun.duels.length})`, icon: <Swords className="h-3.5 w-3.5" /> }]
+      : []),
+    { id: 'hof', label: 'Salón de la Fama', icon: <Award className="h-3.5 w-3.5" /> },
+  ];
+
   return (
     <div className="space-y-4">
       <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5 space-y-4">
-        {/* Header */}
+        {/* Mode-Specific Header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
               <Heart className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-white">
-                Centro Locke · Dualocke · TriSoulLink ({activeRun.players.length}P)
-              </h2>
-              <p className="text-xs text-slate-400">
-                Vínculos reales con muerte en cadena, sincronización de combates en sala Co-op, debilidades, marcador de Duals y Salón de la Fama PNG.
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-bold text-white">{modeMeta.label}</h2>
+                <span className="rounded-full bg-violet-500/15 border border-violet-500/35 px-2.5 py-0.5 text-[10px] font-bold text-violet-200">
+                  {activeRun.players.length === 1 ? '1 Jugador' : `${activeRun.players.length} Jugadores`}
+                </span>
+              </div>
+              <p className="text-xs text-slate-400">{modeMeta.desc}</p>
             </div>
           </div>
 
@@ -980,16 +1251,13 @@ export function LockeTrackerTab({
           </div>
         </div>
 
-        {/* 4 Inner Sub-tabs */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 rounded-xl bg-slate-950 border border-slate-800 p-1">
-          {(
-            [
-              { id: 'routes', label: 'Rutas y Co-op', icon: <Link2 className="h-3.5 w-3.5" /> },
-              { id: 'coverage', label: 'Debilidades', icon: <Shield className="h-3.5 w-3.5" /> },
-              { id: 'duels', label: `Duals (${activeRun.duels.length})`, icon: <Swords className="h-3.5 w-3.5" /> },
-              { id: 'hof', label: 'Salón de la Fama', icon: <Award className="h-3.5 w-3.5" /> },
-            ] as const
-          ).map((t) => (
+        {/* Mode-Filtered Inner Sub-tabs (Solo & SoulLink hide Duals!) */}
+        <div
+          className={`grid gap-1.5 rounded-xl bg-slate-950 border border-slate-800 p-1 ${
+            visibleSubTabs.length === 3 ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-4'
+          }`}
+        >
+          {visibleSubTabs.map((t) => (
             <button
               key={t.id}
               type="button"
@@ -1182,45 +1450,60 @@ export function LockeTrackerTab({
            ============================================================ */}
         {subTab === 'routes' && (
           <div className="space-y-4">
-            {/* Run Selector & Multi-Player Creator */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
-              <div className="space-y-2">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  Partida activa · Medallas: {activeRun.badgesEarned}
-                </label>
-                <div className="flex flex-wrap items-center gap-2">
+            {/* Compact Active Run Bar + Collapsible "+ Nueva partida" button (only shown when requested!) */}
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[200px]">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Partida · Medallas: {activeRun.badgesEarned}
+                  </span>
                   <select
                     value={activeRun.id}
                     onChange={(e) => {
                       setActiveRunId(e.target.value);
                       setSelectedPlayerIdx(0);
                     }}
-                    className="flex-1 min-w-[170px] rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs font-semibold text-white outline-none"
+                    className="flex-1 min-w-[170px] rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white outline-none"
                   >
                     {runs.map((r) => (
                       <option key={r.id} value={r.id}>
-                        {r.name} ({r.players.length}P)
+                        {r.name} ({RUN_MODE_META[r.mode].label})
                       </option>
                     ))}
                   </select>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => updateRun((r) => ({ ...r, badgesEarned: Math.min(16, r.badgesEarned + 1) }))}
-                    className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-xs font-bold text-amber-200"
+                    className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-bold text-amber-200"
                     title="Sumar medalla ganada"
                   >
                     +1 🏅
                   </button>
                   <button
                     type="button"
+                    onClick={() => setShowCreator((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-bold ${
+                      showCreator
+                        ? 'border-violet-400 bg-violet-500/25 text-white'
+                        : 'border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 text-violet-200'
+                    }`}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>{showCreator ? 'Cerrar' : 'Nueva partida'}</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleExportJson}
-                    className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-300 hover:text-white"
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-slate-300 hover:text-white"
                     title="Exportar respaldo JSON"
                   >
                     <Download className="h-3.5 w-3.5" />
                   </button>
                   <label
-                    className="cursor-pointer rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-300 hover:text-white"
+                    className="cursor-pointer rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-slate-300 hover:text-white"
                     title="Importar respaldo JSON"
                   >
                     <Upload className="h-3.5 w-3.5" />
@@ -1235,132 +1518,22 @@ export function LockeTrackerTab({
                       }}
                     />
                   </label>
-                  {runs.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const rest = runs.filter((r) => r.id !== activeRun.id);
-                        setRuns(rest);
-                        setActiveRunId(rest[0]?.id || '');
-                      }}
-                      className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-rose-300 hover:bg-rose-500/20"
-                      title="Eliminar partida"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rest = runs.filter((r) => r.id !== activeRun.id);
+                      setRuns(rest);
+                      setActiveRunId(rest[0]?.id || '');
+                    }}
+                    className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/20"
+                    title="Eliminar partida"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  Nueva partida (elige modalidad y jugadores)
-                </label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(Object.keys(RUN_MODE_META) as RunMode[]).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => {
-                        setNewMode(m);
-                        if (m === 'solo') setNewPlayerCount(1);
-                        else if (m === 'souldual_teams') setNewPlayerCount(4);
-                        else if (newPlayerCount < 2) setNewPlayerCount(2);
-                      }}
-                      className={`rounded-lg border px-2 py-1.5 text-left transition-all ${
-                        newMode === m
-                          ? 'border-violet-400 bg-violet-500/20 text-white'
-                          : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700'
-                      }`}
-                    >
-                      <div className="text-[11px] font-extrabold">{RUN_MODE_META[m].label}</div>
-                      <div className="text-[10px] opacity-80">{RUN_MODE_META[m].badge}</div>
-                    </button>
-                  ))}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    value={newGameId}
-                    onChange={(e) => setNewGameId(e.target.value)}
-                    className="flex-1 min-w-[140px] rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white outline-none"
-                  >
-                    {LOCKE_GAME_PRESETS.map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.name}
-                      </option>
-                    ))}
-                  </select>
-                  {(newMode === 'dual' || newMode === 'soullink') && (
-                    <select
-                      value={newPlayerCount}
-                      onChange={(e) => setNewPlayerCount(Number(e.target.value) as 2 | 3 | 4)}
-                      className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs font-bold text-violet-200 outline-none"
-                    >
-                      <option value={2}>2 Jugadores</option>
-                      <option value={3}>3 Jugadores</option>
-                      <option value={4}>4 Jugadores</option>
-                    </select>
-                  )}
-                  <label className="inline-flex items-center gap-1 text-[11px] text-slate-300 cursor-pointer" title="Mismas reglas, pero cada jugador recibe una semilla única">
-                    <input
-                      type="checkbox"
-                      checked={newDistinctSeeds}
-                      onChange={(e) => setNewDistinctSeeds(e.target.checked)}
-                    />
-                    <span>Semilla propia</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleCreateRun}
-                    className="inline-flex items-center gap-1 rounded-lg bg-violet-600 hover:bg-violet-500 px-3 py-1.5 text-xs font-bold text-white"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>Crear</span>
-                  </button>
-                </div>
-                {newMode === 'souldual_teams' && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <input
-                      value={newTeamNames[0]}
-                      onChange={(e) => setNewTeamNames([e.target.value, newTeamNames[1]])}
-                      placeholder="Nombre Equipo A (P1+P2)"
-                      className="flex-1 min-w-[120px] rounded-lg border border-violet-500/40 bg-slate-900 px-2 py-1 text-[11px] font-bold text-violet-200"
-                    />
-                    <input
-                      value={newTeamNames[1]}
-                      onChange={(e) => setNewTeamNames([newTeamNames[0], e.target.value])}
-                      placeholder="Nombre Equipo B (P3+P4)"
-                      className="flex-1 min-w-[120px] rounded-lg border border-amber-500/40 bg-slate-900 px-2 py-1 text-[11px] font-bold text-amber-200"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const res = shuffleSoulDualTeams(newPlayerNames, currentSeed, newDistinctSeeds, newTeamNames);
-                        setNewPlayerNames(res.shuffledNames);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-lg bg-fuchsia-600 hover:bg-fuchsia-500 px-2.5 py-1 text-[11px] font-bold text-white"
-                      title="Sortear parejas al azar"
-                    >
-                      <RefreshCw className="h-3 w-3" /> Reroll
-                    </button>
-                  </div>
-                )}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                  {Array.from({ length: newMode === 'solo' ? 1 : newMode === 'souldual_teams' ? 4 : newPlayerCount }).map((_, idx) => (
-                    <input
-                      key={idx}
-                      value={newPlayerNames[idx]}
-                      onChange={(e) => {
-                        const copy = [...newPlayerNames];
-                        copy[idx] = e.target.value;
-                        setNewPlayerNames(copy);
-                      }}
-                      placeholder={`Jugador ${idx + 1}`}
-                      className="rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-[11px] text-white outline-none"
-                    />
-                  ))}
-                </div>
-              </div>
+              {showCreator && renderRunCreator()}
             </div>
 
             {/* LIVE .SAV AUTO-WATCHER & REAL-TIME PARTY HUD (melonDS / mGBA / Azahar) */}
@@ -1387,14 +1560,16 @@ export function LockeTrackerTab({
               onSendPartyToShowdown={onSendTeamToShowdown}
             />
 
-            {/* CO-OP REAL-TIME SYNC & COMBAT CHECK-IN BAR */}
-            {activeRun.players.length >= 2 && (
+            {/* CO-OP / MULTIPLAYER LIVE SYNC BAR (strictly adapted to Dual vs SoulLink vs 2v2!) */}
+            {!isSoloMode && activeRun.players.length >= 2 && (
               <div className="rounded-xl border border-violet-500/35 bg-violet-500/5 p-3.5 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Radio className={`h-4 w-4 ${roomCode ? 'text-emerald-400' : 'text-violet-300'}`} />
                     <span className="text-xs font-extrabold text-white">
-                      Sincronización Co-op &amp; Trampa de Entrenador (A la par)
+                      {hasSoulLinkFeatures
+                        ? 'Sala en Vivo · Sincronización "A la par"'
+                        : 'Sala Dualocke en Vivo'}
                     </span>
                     {roomCode && (
                       <span className="rounded-full bg-emerald-500/20 border border-emerald-500/40 px-2.5 py-0.5 text-[11px] font-mono font-bold text-emerald-200">
@@ -1414,9 +1589,15 @@ export function LockeTrackerTab({
                       </button>
                       <input
                         value={joinInput}
-                        onChange={(e) => setJoinInput(e.target.value)}
-                        placeholder="Código SL-XXXX"
-                        className="w-28 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-mono text-white outline-none"
+                        onChange={(e) => setJoinInput(e.target.value.toUpperCase())}
+                        placeholder="SL-XXXX"
+                        className="w-24 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-mono uppercase text-white outline-none"
+                      />
+                      <input
+                        value={joinMyNameInput}
+                        onChange={(e) => setJoinMyNameInput(e.target.value)}
+                        placeholder="Tu nombre"
+                        className="w-28 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-white outline-none"
                       />
                       <button
                         type="button"
@@ -1433,24 +1614,32 @@ export function LockeTrackerTab({
                   <input
                     value={alertRouteInput}
                     onChange={(e) => setAlertRouteInput(e.target.value)}
-                    placeholder="Ej: Ruta 205 (Entrenador) o Líder Gardenia..."
+                    placeholder={
+                      hasSoulLinkFeatures
+                        ? 'Ej: Ruta 104 (Entrenador) o Líder Petra...'
+                        : 'Ej: Dual Medalla 1 (Showdown)...'
+                    }
                     className="flex-1 min-w-[200px] rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white outline-none"
                   />
-                  <button
-                    type="button"
-                    onClick={() => triggerCombatAlert('route_trainer')}
-                    className="rounded-lg bg-amber-600 hover:bg-amber-500 px-3 py-1.5 text-xs font-bold text-white"
-                  >
-                    🚨 ¡Me comí un Trainer! ({activeRun.mode === 'souldual_teams' ? activePlayer.teamName : 'Esperar'})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => triggerCombatAlert('gym_boss')}
-                    className="rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-1.5 text-xs font-bold text-white"
-                  >
-                    🏆 ¡Combate de Jefe!
-                  </button>
-                  {(activeRun.mode === 'dual' || activeRun.mode === 'souldual_teams') && (
+                  {hasSoulLinkFeatures && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => triggerCombatAlert('route_trainer')}
+                        className="rounded-lg bg-amber-600 hover:bg-amber-500 px-3 py-1.5 text-xs font-bold text-white"
+                      >
+                        🚨 ¡Me comí un Trainer! ({activeRun.mode === 'souldual_teams' ? activePlayer.teamName : 'Esperar'})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => triggerCombatAlert('gym_boss')}
+                        className="rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-1.5 text-xs font-bold text-white"
+                      >
+                        🏆 ¡Combate de Jefe!
+                      </button>
+                    </>
+                  )}
+                  {hasDuelsTab && (
                     <button
                       type="button"
                       onClick={() => triggerCombatAlert('duel')}
@@ -1498,7 +1687,9 @@ export function LockeTrackerTab({
             {/* KPI Summary + Active Level Cap */}
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
               <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3">
-                <div className="text-[11px] text-emerald-300 font-bold uppercase">Vínculos Equipo</div>
+                <div className="text-[11px] text-emerald-300 font-bold uppercase">
+                  {hasSoulLinkFeatures ? 'Vínculos Equipo' : 'En Equipo'}
+                </div>
                 <div className="text-xl font-black text-white">{stats.team.length} / 6</div>
               </div>
               <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-3">

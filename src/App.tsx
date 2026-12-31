@@ -73,7 +73,9 @@ interface ServerStatus {
   cloudflaredAvailable?: boolean;
   tunnelRunning?: boolean;
   publicUrl?: string | null;
+  tunnelProvider?: string | null;
   lanUrls: string[];
+  vpnUrls?: { label: string; url: string }[];
   port: number;
 }
 
@@ -218,7 +220,7 @@ export default function App() {
         }
         if (qRoom) {
           setUrlRoomInfo({ code: qRoom, player: qPlayer });
-          if (qPlayer) setMyPlayerName(qPlayer);
+          setMyPlayerName(qPlayer || '');
           try {
             const rRoom = await fetch(`/api/coop/${encodeURIComponent(qRoom)}`);
             if (rRoom.ok) {
@@ -227,16 +229,20 @@ export default function App() {
               subscribeLobbyRoom(qRoom, qPlayer);
               if (roomData.settingsCode) {
                 const decoded = decodeUniversalCode(roomData.settingsCode);
-                const matchedPlayer = (roomData.run?.players || []).find(
-                  (p) => p.name.toLowerCase() === qPlayer.toLowerCase()
-                );
+                const matchedPlayer = qPlayer
+                  ? (roomData.run?.players || []).find(
+                      (p) => p.name.toLowerCase() === qPlayer.toLowerCase()
+                    )
+                  : undefined;
                 const pSeed = matchedPlayer?.playerSeed || decoded.seed;
                 setSettings({ ...decoded, seed: pSeed });
                 setPreset('custom');
-                setJoinedRoomBanner(
-                  `🔗 Conectado a Sala ${qRoom}${qPlayer ? ` como ${qPlayer}` : ''} · Mismas reglas cargadas + tu semilla individual: ${pSeed}`
-                );
               }
+              setJoinedRoomBanner(
+                qPlayer
+                  ? `🔗 Conectado a Sala ${qRoom} como ${qPlayer}.`
+                  : `🔗 Conectado a Sala ${qRoom}. Escribe tu nombre abajo para ocupar tu cupo.`
+              );
             }
           } catch {
             // ignore room fetch error
@@ -387,7 +393,14 @@ export default function App() {
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || 'Error cambiando el Túnel Online');
       setServerStatus((prev) =>
-        prev ? { ...prev, publicUrl: data.publicUrl || null, tunnelRunning: Boolean(data.tunnelRunning) } : prev
+        prev
+          ? {
+              ...prev,
+              publicUrl: data.publicUrl || null,
+              tunnelProvider: data.tunnelProvider || null,
+              tunnelRunning: Boolean(data.tunnelRunning),
+            }
+          : prev
       );
     } catch (err) {
       setRomError(err instanceof Error ? err.message : 'No se pudo activar el Túnel Online.');
@@ -430,28 +443,81 @@ export default function App() {
   const handleJoinLobbyRoom = async (code: string, playerName: string) => {
     setRomError(null);
     const clean = code.trim().toUpperCase();
-    const resp = await fetch(`/api/coop/${encodeURIComponent(clean)}`);
-    const data = (await resp.json()) as ActiveRoomSnapshot & { error?: string };
-    if (!resp.ok) {
-      setRomError(data.error || `Sala ${clean} no encontrada.`);
-      return;
+    let data: (ActiveRoomSnapshot & { error?: string }) | null = null;
+    if (playerName.trim()) {
+      const rJoin = await fetch(`/api/coop/${encodeURIComponent(clean)}/join-player`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: playerName.trim() }),
+      });
+      const j = await rJoin.json();
+      if (!rJoin.ok) {
+        setRomError(j.error || `Sala ${clean} no encontrada.`);
+        return;
+      }
+      data = j.room as ActiveRoomSnapshot;
+    } else {
+      const resp = await fetch(`/api/coop/${encodeURIComponent(clean)}`);
+      const j = (await resp.json()) as ActiveRoomSnapshot & { error?: string };
+      if (!resp.ok) {
+        setRomError(j.error || `Sala ${clean} no encontrada.`);
+        return;
+      }
+      data = j;
     }
+    if (!data) return;
     setActiveRoom(data);
-    const resolvedName = playerName || data.run.players[0]?.name || 'Jugador';
+    const resolvedName = playerName.trim();
     setMyPlayerName(resolvedName);
     setUrlRoomInfo({ code: clean, player: resolvedName });
     subscribeLobbyRoom(clean, resolvedName);
     if (data.settingsCode) {
       try {
         const decoded = decodeUniversalCode(data.settingsCode);
-        const matched = data.run.players.find((p) => p.name.toLowerCase() === resolvedName.toLowerCase());
+        const matched = resolvedName
+          ? data.run.players.find((p) => p.name.toLowerCase() === resolvedName.toLowerCase())
+          : undefined;
         setSettings(matched?.playerSeed ? { ...decoded, seed: matched.playerSeed } : decoded);
         setPreset('custom');
       } catch {
         // ignore
       }
     }
-    setJoinedRoomBanner(`🔗 Conectado a la Sala ${clean} como ${resolvedName}.`);
+    setJoinedRoomBanner(
+      resolvedName
+        ? `🔗 Conectado a la Sala ${clean} como ${resolvedName}.`
+        : `🔗 Conectado a la Sala ${clean}. Escribe tu nombre abajo para ocupar tu cupo.`
+    );
+  };
+
+  const handleClaimPlayerName = async (name: string, playerId?: string) => {
+    if (!activeRoom) return;
+    setRomError(null);
+    const resp = await fetch(`/api/coop/${encodeURIComponent(activeRoom.code)}/join-player`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, playerId }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      setRomError(data.error || 'No se pudo guardar tu nombre en la sala.');
+      return;
+    }
+    const updatedRoom = data.room as ActiveRoomSnapshot;
+    const claimed = data.player as { name: string; playerSeed?: string };
+    setActiveRoom(updatedRoom);
+    setMyPlayerName(claimed.name);
+    setUrlRoomInfo({ code: updatedRoom.code, player: claimed.name });
+    if (updatedRoom.settingsCode) {
+      try {
+        const decoded = decodeUniversalCode(updatedRoom.settingsCode);
+        setSettings(claimed.playerSeed ? { ...decoded, seed: claimed.playerSeed } : decoded);
+        setPreset('custom');
+      } catch {
+        // ignore
+      }
+    }
+    setJoinedRoomBanner(`✅ ¡Listo! Ocupaste tu cupo en Sala ${updatedRoom.code} como ${claimed.name}.`);
   };
 
   const handleLeaveLobbyRoom = () => {
@@ -803,7 +869,7 @@ export default function App() {
               </div>
               <div className="min-w-0">
                 <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-white truncate">
-                  PokeRandomizer Studio v2.6
+                  PokeRandomizer Studio v2.7
                 </h1>
                 <p className="text-[11px] text-slate-400 truncate">
                   Universal Gen 1–8 (GB → 3DS + Switch Espada/Escudo) · Multijugador · Auto-Sync en vivo
@@ -897,8 +963,9 @@ export default function App() {
         {activeTab === 'caps' && (
           <LevelCapsTab
             trainerLevelModifierPct={settings.trainersLevelModifierPct}
+            bossExtraPokemon={settings.trainersBossExtraPokemon}
             liveRomCaps={output?.levelCaps || []}
-            defaultGameId={detected?.levelCapPresetId || null}
+            defaultGameId={detected?.levelCapPresetId || (selectedSwitchDump ? 'swsh' : null)}
           />
         )}
 
@@ -916,7 +983,8 @@ export default function App() {
             shareCode={shareCode}
             lastSpoilerText={output?.spoilerText || ''}
             serverOnline={Boolean(serverStatus?.online)}
-            lanBaseUrl={serverStatus?.publicUrl || serverStatus?.lanUrls?.[0] || ''}
+            lanBaseUrl={serverStatus?.publicUrl || serverStatus?.vpnUrls?.[0]?.url || serverStatus?.lanUrls?.[0] || ''}
+            defaultGameId={detected?.levelCapPresetId || (selectedSwitchDump ? 'swsh' : null)}
             initialRoomCode={activeRoom?.code || urlRoomInfo.code}
             initialPlayerName={myPlayerName || urlRoomInfo.player}
             onApplyPlayerSeed={(pSeed) => {
@@ -942,6 +1010,8 @@ export default function App() {
           <PatcherTab
             serverOnline={isServerUniversal}
             xdeltaAvailable={Boolean(serverStatus?.xdeltaAvailable)}
+            detectedGameId={detected?.levelCapPresetId || (selectedSwitchDump ? 'swsh' : null)}
+            detectedGameName={detected?.gameName || selectedSwitchDump?.gameName || null}
           />
         )}
 
@@ -1164,6 +1234,21 @@ export default function App() {
                 </div>
               )}
 
+              {detected && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-500/25 bg-violet-500/5 px-3 py-2 text-xs">
+                  <span className="text-slate-300">
+                    🧩 ¿Quieres ver mods compatibles o cómo instalar el mod de <strong className="text-white">{detected.gameName}</strong>?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('patcher')}
+                    className="rounded-lg border border-violet-400/50 bg-violet-500/20 hover:bg-violet-500/30 px-2.5 py-1 text-[11px] font-bold text-violet-100"
+                  >
+                    Ver Mods para este juego →
+                  </button>
+                </div>
+              )}
+
               {romError && (
                 <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200 flex items-start gap-2">
                   <ShieldAlert className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
@@ -1176,7 +1261,9 @@ export default function App() {
             <SessionLobbyPanel
               serverOnline={Boolean(serverStatus?.online)}
               lanBaseUrl={serverStatus?.lanUrls?.[0] || ''}
+              vpnUrls={serverStatus?.vpnUrls || []}
               publicUrl={serverStatus?.publicUrl || null}
+              tunnelProvider={serverStatus?.tunnelProvider || activeRoom?.tunnelProvider || null}
               tunnelBusy={tunnelBusy}
               onToggleTunnel={handleToggleTunnel}
               sessionMode={sessionMode}
@@ -1199,6 +1286,7 @@ export default function App() {
                 await handleCreateLobbyRoom();
               }}
               onJoinRoom={handleJoinLobbyRoom}
+              onClaimPlayerName={handleClaimPlayerName}
               onLeaveRoom={handleLeaveLobbyRoom}
               onOpenTracker={() => setActiveTab('tracker')}
             />
@@ -2428,6 +2516,15 @@ export default function App() {
                     <strong>✓ Instalado automáticamente en Ryujinx:</strong>{' '}
                     <span className="font-mono break-all">{output.ryujinxInstalledPath}</span> (con{' '}
                     <span className="font-mono">sdcard/config/swsh-mods-exl/config.toml</span>). ¡Ya puedes abrir el juego!
+                  </div>
+                )}
+
+                {/_LayeredFS\.zip$/i.test(output.suggestedFileName) && (
+                  <div className="rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3.5 py-2.5 text-xs text-cyan-100 space-y-1">
+                    <div className="font-bold">Cómo instalar este Mod 3DS (.zip) en Citra / Azahar (NO reemplaza tu ROM):</div>
+                    <div>1) Abre Citra/Azahar con tu ROM base de 3DS.</div>
+                    <div>2) Haz clic derecho sobre el juego → <strong>"Abrir ubicación de mods"</strong>.</div>
+                    <div>3) Descomprime este <code className="font-mono">.zip</code> ahí dentro (debe quedar la carpeta <code className="font-mono">romfs/</code> adentro) y abre el juego normal.</div>
                   </div>
                 )}
 

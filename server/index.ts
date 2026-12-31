@@ -209,6 +209,7 @@ function serializeRoomPayload(room: CoopRoom) {
     watchedSavePaths,
     onlineCount: room.clients.size,
     publicUrl: publicTunnelUrl,
+    tunnelProvider: publicTunnelProvider,
     updatedAt: room.updatedAt,
   };
 }
@@ -362,6 +363,32 @@ function getLanUrls(): string[] {
     }
   }
   return urls;
+}
+
+/**
+ * Detects direct gaming VPN interfaces (Radmin VPN 26.x.x.x, Tailscale 100.64-127.x.x, ZeroTier, Hamachi 25.x.x.x)
+ * so players can share ultra-fast, zero-drop direct links for large 3DS/Switch ROM downloads!
+ */
+function getVpnUrls(): { label: string; url: string }[] {
+  const found: { label: string; url: string }[] = [];
+  const ifaces = os.networkInterfaces();
+  for (const name of Object.keys(ifaces)) {
+    const lower = name.toLowerCase();
+    for (const info of ifaces[name] || []) {
+      if (info.family !== 'IPv4' || info.internal) continue;
+      const ip = info.address;
+      if (lower.includes('radmin') || ip.startsWith('26.')) {
+        found.push({ label: 'Radmin VPN', url: `http://${ip}:${PORT}` });
+      } else if (lower.includes('tailscale') || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip)) {
+        found.push({ label: 'Tailscale VPN', url: `http://${ip}:${PORT}` });
+      } else if (lower.includes('zerotier')) {
+        found.push({ label: 'ZeroTier VPN', url: `http://${ip}:${PORT}` });
+      } else if (lower.includes('hamachi') || ip.startsWith('25.')) {
+        found.push({ label: 'Hamachi VPN', url: `http://${ip}:${PORT}` });
+      }
+    }
+  }
+  return found;
 }
 
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
@@ -773,9 +800,25 @@ async function startOnlineTunnel(): Promise<string> {
     run: () => Promise<{ proc: ChildProcess; url: string }>;
   }[] = [
     {
-      name: 'Cloudflare',
+      name: 'Cloudflare (HTTP/2)',
       verifyAttempts: 8,
-      verifyDelayMs: 2500,
+      verifyDelayMs: 2200,
+      verifyTimeoutMs: 5000,
+      run: async () => {
+        const bin = await ensureCloudflaredBinary();
+        // Force HTTP/2 over TCP 443 — bypasses ISP/router UDP-QUIC 7844 blocks that cause random drops!
+        return spawnTunnelProvider(
+          bin,
+          ['tunnel', '--protocol', 'http2', '--url', `http://127.0.0.1:${PORT}`, '--no-autoupdate'],
+          /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i,
+          18_000
+        );
+      },
+    },
+    {
+      name: 'Cloudflare (Auto)',
+      verifyAttempts: 6,
+      verifyDelayMs: 2200,
       verifyTimeoutMs: 5000,
       run: async () => {
         const bin = await ensureCloudflaredBinary();
@@ -783,7 +826,7 @@ async function startOnlineTunnel(): Promise<string> {
           bin,
           ['tunnel', '--url', `http://127.0.0.1:${PORT}`, '--no-autoupdate'],
           /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i,
-          18_000
+          16_000
         );
       },
     },
@@ -927,6 +970,7 @@ const server = http.createServer(async (req, res) => {
         tunnelLastError,
         activeRoomsCount: coopRooms.size,
         lanUrls: getLanUrls(),
+        vpnUrls: getVpnUrls(),
         port: PORT,
       });
     }
@@ -1251,13 +1295,24 @@ const server = http.createServer(async (req, res) => {
       }
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache',
+        'Cache-Control': 'no-cache, no-transform',
         Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
         'Access-Control-Allow-Origin': '*',
       });
       room.clients.add(res);
       broadcastCoopRoom(room);
+      // Keep-alive ping every 20s so Cloudflare / localhost.run tunnels never kill idle SSE streams
+      const pingTimer = setInterval(() => {
+        try {
+          res.write(': ping\n\n');
+        } catch {
+          clearInterval(pingTimer);
+          room.clients.delete(res);
+        }
+      }, 20_000);
       req.on('close', () => {
+        clearInterval(pingTimer);
         room.clients.delete(res);
         broadcastCoopRoom(room);
       });
@@ -1270,6 +1325,96 @@ const server = http.createServer(async (req, res) => {
       const action = parts[4];
       const room = coopRooms.get(code || '');
       if (!room) return sendJson(res, 404, { error: `Sala ${code} no encontrada.` });
+
+      // Self-Join / Self-Naming: friend enters their OWN name & claims/renames a slot!
+      if (action === 'join-player') {
+        const body = await readJsonBody<{ name: string; playerId?: string }>(req);
+        const cleanName = (body?.name || '').trim().slice(0, 24);
+        if (!cleanName) {
+          return sendJson(res, 400, { error: 'Escribe tu nombre para unirte a la sala.' });
+        }
+        const players = room.run.players;
+        let targetIdx = -1;
+        if (body?.playerId) {
+          targetIdx = players.findIndex((p) => p.id === body.playerId);
+        }
+        if (targetIdx < 0) {
+          // 1) Reuse existing slot if name already matches (case-insensitive)
+          targetIdx = players.findIndex((p) => p.name.toLowerCase() === cleanName.toLowerCase());
+        }
+        if (targetIdx < 0) {
+          // 2) Claim first generic/open slot ("Jugador 2", "Jugador 3", "Jugador 4", "Cupo libre")
+          targetIdx = players.findIndex((p, idx) => idx > 0 && /^(jugador\s*\d+|cupo libre|player\s*\d+)$/i.test(p.name.trim()));
+        }
+        if (targetIdx < 0 && players.length < 4 && room.run.mode !== 'solo') {
+          // 3) Append new player slot up to 4P if room isn't full yet!
+          const nextIdx = players.length;
+          const colors = ['#8b5cf6', '#10b981', '#f59e0b', '#ec4899'];
+          const teamId =
+            room.run.mode === 'soullink'
+              ? 'coop'
+              : room.run.mode === 'souldual_teams'
+                ? nextIdx < 2
+                  ? 'teamA'
+                  : 'teamB'
+                : `p${nextIdx + 1}`;
+          const teamName =
+            room.run.mode === 'soullink'
+              ? 'Cooperativo'
+              : room.run.mode === 'souldual_teams'
+                ? nextIdx < 2
+                  ? 'Equipo A'
+                  : 'Equipo B'
+                : cleanName;
+          const tag = cleanName.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+          const newPid = `p${nextIdx + 1}`;
+          players.push({
+            id: newPid,
+            name: cleanName,
+            color: colors[nextIdx % colors.length],
+            teamId,
+            teamName,
+            playerSeed: room.run.distinctSeeds
+              ? `${(room.run.seed || 'POKE').toUpperCase()}-P${nextIdx + 1}${tag ? `-${tag}` : ''}`
+              : room.run.seed,
+          });
+          for (const enc of room.run.encounters) {
+            if (!enc.slots.some((s) => s.playerId === newPid)) {
+              enc.slots.push({ playerId: newPid, species: '', nickname: '', level: 5 });
+            }
+          }
+          targetIdx = nextIdx;
+        }
+        if (targetIdx < 0) {
+          targetIdx = Math.min(1, players.length - 1);
+        }
+
+        const p = players[targetIdx];
+        p.name = cleanName;
+        if (room.run.mode === 'dual' || room.run.mode === 'solo') {
+          p.teamName = cleanName;
+        }
+        // Only update derived seed if packs haven't been generated yet for this slot
+        if (!room.packs[p.id] && room.run.distinctSeeds) {
+          const tag = cleanName.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+          p.playerSeed = `${(room.run.seed || 'POKE').toUpperCase()}-P${targetIdx + 1}${tag ? `-${tag}` : ''}`;
+        }
+        if (room.packs[p.id]) {
+          room.packs[p.id].playerName = cleanName;
+        }
+        if (room.liveTelemetryByPlayer[p.id]) {
+          room.liveTelemetryByPlayer[p.id].playerName = cleanName;
+        }
+
+        room.updatedAt = Date.now();
+        saveRoomToDisk(room);
+        broadcastCoopRoom(room);
+        return sendJson(res, 200, {
+          ok: true,
+          player: p,
+          room: serializeRoomPayload(room),
+        });
+      }
 
       // Generate Per-Player Switch Mod Pack (.zip + Anti-Spoiler Guide + Spoiler .txt) inside the Room!
       if (action === 'generate-switch-packs') {

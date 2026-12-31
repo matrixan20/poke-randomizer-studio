@@ -82,6 +82,22 @@
 ### E. Optimización de Citra en este PC (RTX 3060)
 - `qt-config.ini` en el PC principal fue ajustado a **Vulkan**, **Async Shader Compilation ON**, **4x Nativa**, **Filtro de texturas: Ninguno** y **Modo 3D: Apagado** (respaldo en `qt-config.ini.bak`).
 
+### F. Mejoras v2.7 (Conexiones, Usabilidad 3DS, Auto-nombre, Cantidad de Pokémon de Líderes y Mods por Juego)
+- **Conexiones más estables (`server/index.ts`):**
+  - `cloudflared` prioriza `--protocol http2` (TCP 443) antes de QUIC UDP para evitar cortes de routers/ISP.
+  - Heartbeat SSE cada 20 s (`: ping\n\n` + `X-Accel-Buffering: no`) para evitar cortes en túneles.
+  - Auto-detección de interfaces VPN (`Radmin VPN 26.x`, `Tailscale 100.64+`, `ZeroTier`, `Hamachi`) expuestas en `/api/status` (`vpnUrls`) con botón de 1 clic para descargas rápidas sin cortes.
+- **Auto-nombre al conectarse (`POST /api/coop/:code/join-player`):**
+  - Un solo link universal (`/?room=SL-XXXX`): cada amigo escribe su propio nombre y reclama un cupo libre al entrar.
+- **Modos/Locke limpio (`LockeTrackerTab.tsx`):**
+  - Eliminada la partida fantasma de Platino al abrir vacío; estado inicial limpio (Crear o Unirse).
+  - Formulario "Nueva partida" colapsado por defecto detrás del botón `+ Nueva partida`.
+  - Interfaz separada según la modalidad elegida (`Solo` sin Duals ni Co-op; `Dualocke` sin alertas de SoulLink; `SoulLink` sin Duals; `SoulDual 2v2` completo con Canal Privado).
+- **Cantidad de Pokémon de Líderes (`levelCaps.ts`, `LevelCapsTab.tsx`, `guideGenerator.ts`):**
+  - Cada líder/jefe muestra su cantidad de Pokémon ajustada por `trainersBossExtraPokemon` (tope estricto 6) tanto en la pestaña Level Caps como en la Guía Anti-Spoiler HTML.
+- **Mods por juego + guía clara de 3DS (`mods.ts`, `PatcherTab.tsx`, `SessionLobbyPanel.tsx`, `App.tsx`):**
+  - Filtra automáticamente mods compatibles para el juego cargado en Paso 1 y explica claramente en 3 pasos cómo descomprimir el LayeredFS `.zip` de 3DS en Citra/Azahar.
+
 ---
 
 ## 4. Comandos útiles de verificación

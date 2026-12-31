@@ -1,11 +1,13 @@
 import { useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   Check,
   Copy,
   Dices,
   Download,
   FileText,
+  FolderOpen,
   Globe,
   Heart,
   Link2,
@@ -15,7 +17,9 @@ import {
   Shield,
   Swords,
   User,
+  UserCheck,
   Users,
+  Zap,
 } from 'lucide-react';
 import {
   PlayerPackInfo,
@@ -34,12 +38,15 @@ export interface ActiveRoomSnapshot {
   packGenStatus?: { active: boolean; current: number; total: number; message: string } | null;
   onlineCount: number;
   publicUrl?: string | null;
+  tunnelProvider?: string | null;
 }
 
 export function SessionLobbyPanel({
   serverOnline,
   lanBaseUrl,
+  vpnUrls,
   publicUrl,
+  tunnelProvider,
   tunnelBusy,
   onToggleTunnel,
   sessionMode,
@@ -60,12 +67,15 @@ export function SessionLobbyPanel({
   setMyPlayerName,
   onCreateRoom,
   onJoinRoom,
+  onClaimPlayerName,
   onLeaveRoom,
   onOpenTracker,
 }: {
   serverOnline: boolean;
   lanBaseUrl: string;
+  vpnUrls?: { label: string; url: string }[];
   publicUrl: string | null;
+  tunnelProvider?: string | null;
   tunnelBusy: boolean;
   onToggleTunnel: () => void;
   sessionMode: 'solo' | 'dual' | 'soullink';
@@ -86,11 +96,16 @@ export function SessionLobbyPanel({
   setMyPlayerName: (n: string) => void;
   onCreateRoom: () => Promise<void>;
   onJoinRoom: (code: string, playerName: string) => Promise<void>;
+  onClaimPlayerName: (name: string, playerId?: string) => Promise<void>;
   onLeaveRoom: () => void;
   onOpenTracker: () => void;
 }) {
   const [joinCode, setJoinCode] = useState('');
-  const [joinName, setJoinName] = useState(myPlayerName || '');
+  const [joinName, setJoinName] = useState('');
+  const [claimNameInput, setClaimNameInput] = useState('');
+  const [claimSlotId, setClaimSlotId] = useState('');
+  const [claiming, setClaiming] = useState(false);
+  const [showCustomOtherNames, setShowCustomOtherNames] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
@@ -103,7 +118,8 @@ export function SessionLobbyPanel({
           ? 'souldual_teams'
           : 'dual';
 
-  const shareOrigin = publicUrl || lanBaseUrl || window.location.origin;
+  const primaryVpn = vpnUrls && vpnUrls.length > 0 ? vpnUrls[0] : null;
+  const shareOrigin = publicUrl || primaryVpn?.url || lanBaseUrl || window.location.origin;
 
   const handleRerollTeams = () => {
     const res = shuffleSoulDualTeams(playerNames, baseSeed, distinctSeeds, teamNames);
@@ -126,6 +142,17 @@ export function SessionLobbyPanel({
       ? packsList.find((p) => p.playerName.toLowerCase() === myPlayerName.toLowerCase()) || null
       : null;
 
+  const hasLayeredFs3dsPack = packsList.some((p) => /_LayeredFS\.zip$/i.test(p.romFileName || ''));
+  const needsSelfName =
+    Boolean(activeRoom) &&
+    (!myPlayerName ||
+      /^(jugador\s*\d+|cupo libre)$/i.test(myPlayerName.trim()) ||
+      !activeRoom?.run.players.some((p) => p.name.toLowerCase() === myPlayerName.toLowerCase()));
+
+  const universalRoomUrl = activeRoom
+    ? `${shareOrigin}/?room=${encodeURIComponent(activeRoom.code)}`
+    : '';
+
   return (
     <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -134,7 +161,7 @@ export function SessionLobbyPanel({
             Paso 2 · Modalidad de Partida &amp; Servidor Central
           </div>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            Elige si jugarás Solo, Dualocke o SoulLink desde el inicio. En multijugador el servidor reparte las ROMs, Guías y logs a cada jugador y mantiene la sala viva.
+            Elige Solo, Dualocke o SoulLink. En multijugador creas la sala, compartes 1 link y cada amigo pone su nombre al entrar.
           </p>
         </div>
 
@@ -219,9 +246,8 @@ export function SessionLobbyPanel({
               </span>
             </div>
 
-            {/* Player count selector */}
             <div className="flex items-center gap-1.5">
-              <span className="text-[11px] text-slate-400 font-semibold">Jugadores:</span>
+              <span className="text-[11px] text-slate-400 font-semibold">Cupos:</span>
               {([2, 3, 4] as const).map((n) => (
                 <button
                   key={n}
@@ -299,7 +325,7 @@ export function SessionLobbyPanel({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] text-slate-300 inline-flex items-center gap-1">
                       <Shield className="h-3.5 w-3.5 text-fuchsia-300 shrink-0" />
-                      1 solo servidor central con 2 canales privados (Equipo A y Equipo B aislados) + Dual global.
+                      1 servidor central con canales privados por equipo + Dual global.
                     </span>
                     <button
                       type="button"
@@ -315,30 +341,65 @@ export function SessionLobbyPanel({
             </div>
           )}
 
-          {/* Player Name Inputs */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {Array.from({ length: playerCount }).map((_, idx) => (
-              <div key={idx} className="space-y-0.5">
-                <label className="text-[10px] font-bold uppercase text-slate-400">
-                  Jugador {idx + 1}
-                  {effectiveRunMode === 'souldual_teams'
-                    ? idx < 2
-                      ? ` · ${teamNames[0]}`
-                      : ` · ${teamNames[1]}`
-                    : ''}
+          {/* Simplified Host Name + Optional Pre-fill of other players (friends name themselves on join!) */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="flex-1 min-w-[180px] space-y-0.5">
+                <label className="text-[10px] font-bold uppercase text-violet-300">
+                  Tu nombre (Host · Jugador 1)
                 </label>
                 <input
-                  value={playerNames[idx] || ''}
+                  value={playerNames[0] || ''}
                   onChange={(e) => {
                     const copy = [...playerNames];
-                    copy[idx] = e.target.value;
+                    copy[0] = e.target.value;
                     setPlayerNames(copy);
                   }}
-                  placeholder={`Jugador ${idx + 1}`}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-white outline-none focus:border-violet-400"
+                  placeholder="Tu nombre..."
+                  className="w-full rounded-lg border border-violet-500/40 bg-slate-900 px-3 py-1.5 text-xs font-bold text-white outline-none focus:border-violet-400"
                 />
               </div>
-            ))}
+              <button
+                type="button"
+                onClick={() => setShowCustomOtherNames((v) => !v)}
+                className="rounded-lg border border-slate-700 bg-slate-900 hover:border-slate-500 px-2.5 py-1.5 text-[11px] font-bold text-slate-300"
+              >
+                {showCustomOtherNames ? 'Ocultar otros nombres' : 'Editar otros nombres (opcional)'}
+              </button>
+            </div>
+            <div className="text-[11px] text-slate-400">
+              No hace falta escribir los nombres de tus amigos: cada uno pondrá su propio nombre al abrir el link de la sala.
+            </div>
+
+            {showCustomOtherNames && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                {Array.from({ length: playerCount - 1 }).map((_, i) => {
+                  const idx = i + 1;
+                  return (
+                    <div key={idx} className="space-y-0.5">
+                      <label className="text-[10px] font-bold uppercase text-slate-400">
+                        Cupo {idx + 1}
+                        {effectiveRunMode === 'souldual_teams'
+                          ? idx < 2
+                            ? ` · ${teamNames[0]}`
+                            : ` · ${teamNames[1]}`
+                          : ''}
+                      </label>
+                      <input
+                        value={playerNames[idx] || ''}
+                        onChange={(e) => {
+                          const copy = [...playerNames];
+                          copy[idx] = e.target.value;
+                          setPlayerNames(copy);
+                        }}
+                        placeholder={`Jugador ${idx + 1}`}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-white outline-none focus:border-violet-400"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800">
@@ -349,7 +410,7 @@ export function SessionLobbyPanel({
                 onChange={(e) => setDistinctSeeds(e.target.checked)}
               />
               <span>
-                <strong>Semilla única por jugador</strong> (mismas reglas del Randomizer, ROM diferente para cada uno)
+                <strong>Semilla única por jugador</strong> (mismas reglas, ROM diferente para cada uno)
               </span>
             </label>
 
@@ -372,7 +433,7 @@ export function SessionLobbyPanel({
               </button>
             ) : (
               <span className="text-[11px] text-amber-300 font-semibold">
-                Abre Iniciar_PokeRandomizer.bat en tu PC para hospedar la Sala Multijugador.
+                Abre PokeRandomizer Studio en tu PC para hospedar la Sala Multijugador.
               </span>
             )}
           </div>
@@ -393,7 +454,7 @@ export function SessionLobbyPanel({
             value={joinName}
             onChange={(e) => setJoinName(e.target.value)}
             placeholder="Tu nombre"
-            className="w-32 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white outline-none focus:border-violet-400"
+            className="w-36 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white outline-none focus:border-violet-400"
           />
           <button
             type="button"
@@ -406,7 +467,7 @@ export function SessionLobbyPanel({
         </div>
       )}
 
-      {/* ACTIVE ROOM PANEL: Online Tunnel + Invite Links + Per-Player Pack Downloads! */}
+      {/* ACTIVE ROOM PANEL */}
       {activeRoom && (
         <div className="rounded-xl border border-emerald-500/35 bg-slate-950/90 p-4 space-y-3.5">
           {/* Top row: Mode info + 1-click Online Mode Tunnel + Go to Tracker */}
@@ -455,12 +516,114 @@ export function SessionLobbyPanel({
             </div>
           </div>
 
-          {publicUrl && (
-            <div className="rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 text-[11px] text-cyan-100 flex flex-wrap items-center justify-between gap-2">
-              <span>
-                🌐 <strong>Túnel Público Activo:</strong> tus amigos desde otras casas pueden entrar directo con los links de abajo (sin abrir puertos).
-              </span>
-              <span className="font-mono text-white select-all">{publicUrl}</span>
+          {/* 1-CLICK UNIVERSAL INVITE LINK + CONNECTION QUALITY / VPN BAR */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[11px] font-extrabold text-emerald-300 flex items-center gap-1.5">
+                  <Link2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>Link único para invitar amigos (cada uno pone su nombre al entrar):</span>
+                </div>
+                <div className="text-xs font-mono text-white truncate select-all mt-0.5">
+                  {universalRoomUrl}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyLink('room_universal', universalRoomUrl)}
+                className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-3.5 py-2 text-xs font-extrabold text-slate-950 shadow"
+              >
+                {copiedId === 'room_universal' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                <span>{copiedId === 'room_universal' ? '¡Copiado!' : 'Copiar Link de Sala'}</span>
+              </button>
+            </div>
+
+            {/* Connection quality chips: Public Tunnel + Detected Gaming VPN (Radmin/Tailscale) */}
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              {publicUrl && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-bold ${
+                    tunnelProvider === 'Serveo'
+                      ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                      : 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200'
+                  }`}
+                >
+                  <Globe className="h-3 w-3" />
+                  Túnel: {tunnelProvider || 'Online'}
+                </span>
+              )}
+              {vpnUrls &&
+                vpnUrls.map((v) => {
+                  const vpnRoomUrl = `${v.url}/?room=${encodeURIComponent(activeRoom.code)}`;
+                  return (
+                    <button
+                      key={v.url}
+                      type="button"
+                      onClick={() => copyLink(`vpn_${v.url}`, vpnRoomUrl)}
+                      className="inline-flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-500/15 hover:bg-emerald-500/25 px-2.5 py-0.5 font-bold text-emerald-200"
+                      title="Copiar link directo vía VPN (máxima velocidad y cero cortes para 3DS/Switch)"
+                    >
+                      <Zap className="h-3 w-3" />
+                      {copiedId === `vpn_${v.url}` ? `¡Link ${v.label} copiado!` : `Copiar Link ${v.label} (Rápido)`}
+                    </button>
+                  );
+                })}
+            </div>
+
+            {publicUrl && tunnelProvider === 'Serveo' && (
+              <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200 flex items-start gap-1.5">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-300" />
+                <span>
+                  Se activó el respaldo <strong>Serveo</strong> porque Cloudflare/localhost.run no respondieron en tu red. Para descargas grandes de 3DS/Switch sin cortes, recomendamos abrir <strong>Radmin VPN</strong> o <strong>Tailscale</strong> (la app lo detecta sola arriba).
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* SELF-NAMING WELCOME CARD (shown automatically when a friend joins via /?room=SL-XXXX!) */}
+          {needsSelfName && (
+            <div className="rounded-xl border-2 border-violet-400/70 bg-violet-500/15 p-3.5 space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-white">
+                <UserCheck className="h-4 w-4 text-violet-300 shrink-0" />
+                <span>👋 ¡Entraste a la Sala {activeRoom.code}! Escribe tu nombre para ocupar tu cupo:</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  value={claimNameInput}
+                  onChange={(e) => setClaimNameInput(e.target.value)}
+                  placeholder="Tu nombre (ej. Alex)"
+                  className="flex-1 min-w-[160px] rounded-lg border border-violet-400/50 bg-slate-950 px-3 py-2 text-xs font-bold text-white outline-none focus:border-violet-300"
+                />
+                <select
+                  value={claimSlotId}
+                  onChange={(e) => setClaimSlotId(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-slate-200 outline-none"
+                >
+                  <option value="">Cupo automático (primer libre)</option>
+                  {activeRoom.run.players.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      Ocupar: {p.name}
+                      {activeRoom.run.mode === 'souldual_teams' ? ` (${p.teamName})` : ''}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!claimNameInput.trim() || claiming}
+                  onClick={async () => {
+                    setClaiming(true);
+                    try {
+                      await onClaimPlayerName(claimNameInput.trim(), claimSlotId || undefined);
+                      setClaimNameInput('');
+                    } finally {
+                      setClaiming(false);
+                    }
+                  }}
+                  className="rounded-lg bg-violet-500 hover:bg-violet-400 px-4 py-2 text-xs font-extrabold text-white disabled:opacity-40"
+                >
+                  {claiming ? 'Guardando...' : 'Confirmar mi nombre'}
+                </button>
+              </div>
             </div>
           )}
 
@@ -508,7 +671,7 @@ export function SessionLobbyPanel({
                     className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 px-3 py-1.5 text-xs font-extrabold text-slate-950"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    Mi ROM
+                    {/_LayeredFS\.zip$/i.test(matchedMyPack.romFileName) ? 'Mi Mod 3DS (.zip)' : 'Mi ROM'}
                   </a>
                   {matchedMyPack.guideUrl && (
                     <a
@@ -529,6 +692,16 @@ export function SessionLobbyPanel({
                     </a>
                   )}
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* Crystal-clear 3DS LayeredFS install reminder when a 3DS pack is generated */}
+          {hasLayeredFs3dsPack && (
+            <div className="rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 text-[11px] text-cyan-100 flex items-start gap-2">
+              <FolderOpen className="h-4 w-4 text-cyan-300 shrink-0 mt-0.5" />
+              <div>
+                <strong>Cómo poner tu Mod 3DS (.zip) en Citra / Azahar:</strong> NO reemplaza tu ROM base. Haz clic derecho sobre el juego en Citra/Azahar → <strong>"Abrir ubicación de mods"</strong> → descomprime el <code>.zip</code> ahí dentro (debe quedar la carpeta <code>romfs/</code> adentro) y abre el juego normal.
               </div>
             </div>
           )}
@@ -573,6 +746,7 @@ export function SessionLobbyPanel({
                         type="button"
                         onClick={() => copyLink(p.id, inviteUrl)}
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 hover:border-violet-400 px-2 py-1 text-[10px] font-bold text-violet-200"
+                        title="Copiar link directo pre-asignado a este cupo"
                       >
                         {copiedId === p.id ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
                         {copiedId === p.id ? 'Copiado' : 'Link'}
@@ -591,7 +765,7 @@ export function SessionLobbyPanel({
                         className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 hover:bg-emerald-500/30 px-2.5 py-1 text-[11px] font-bold text-emerald-200"
                       >
                         <Download className="h-3 w-3" />
-                        ROM ({(pack.sizeBytes / 1024 / 1024).toFixed(0)} MB)
+                        {/_LayeredFS\.zip$/i.test(pack.romFileName) ? 'Mod 3DS' : 'ROM'} ({(pack.sizeBytes / 1024 / 1024).toFixed(0)} MB)
                       </a>
                       {pack.guideUrl && (
                         <a
