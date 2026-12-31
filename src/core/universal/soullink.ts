@@ -22,6 +22,7 @@ export interface LinkedMonSlot {
   nickname: string;
   level: number;
   ability?: string;
+  shiny?: boolean;
 }
 
 export interface LinkedRouteEncounter {
@@ -305,28 +306,22 @@ export function syncLivePartyIntoRun(
         if (mon.nickname) sl.nickname = mon.nickname;
         sl.level = mon.level;
         if (mon.ability) sl.ability = mon.ability;
+        if (mon.shiny) sl.shiny = true;
       }
-    } else if (mon.shiny) {
-      // Shiny Clause (Comodín): never consumes a normal wild route slot! Create an independent shiny wildcard card.
-      nextEncs.push({
-        id: `shiny_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        route: `✨ Shiny Comodín (${player.name})`,
-        kind: 'shiny',
-        status: 'team',
-        teamStatuses: { [player.teamId]: 'team' },
-        slots: run.players.map((p) =>
-          p.id === targetPlayerId
-            ? {
-                playerId: p.id,
-                species: mon.species,
-                nickname: mon.nickname,
-                level: mon.level,
-                ability: mon.ability,
-              }
-            : { playerId: p.id, species: '', nickname: '', level: 5 }
-        ),
-      });
     } else {
+      // Shiny rule:
+      // - If the player manually opened an empty "✨ Shiny Comodín" card (for a 2nd+ encounter Shiny),
+      //   put a shiny party mon into that golden wildcard card first.
+      // - Otherwise (e.g. Shiny was the 1st encounter of a new route), it fills the normal route slot as usual!
+      const openShinyWildcard = mon.shiny
+        ? nextEncs.find(
+            (e) =>
+              isShinyEncounter(e.route, e.kind) &&
+              getSlotStatus(run, e, targetPlayerId) !== 'dead' &&
+              (e.status === 'team' || e.status === 'pending') &&
+              e.slots.some((s) => s.playerId === targetPlayerId && !s.species.trim())
+          )
+        : undefined;
       // Reserve Starter slot first if empty, otherwise prefer regular wild 'route' slots so normal captures
       // don't accidentally consume mid-game static/gift 'event' or 'shiny' wildcard slots.
       const starterEmpty = nextEncs.find(
@@ -345,6 +340,7 @@ export function syncLivePartyIntoRun(
           e.slots.some((s) => s.playerId === targetPlayerId && !s.species.trim())
       );
       const avail =
+        openShinyWildcard ||
         starterEmpty ||
         routeAvail ||
         nextEncs.find(
@@ -365,6 +361,7 @@ export function syncLivePartyIntoRun(
         sl.nickname = mon.nickname;
         sl.level = mon.level;
         if (mon.ability) sl.ability = mon.ability;
+        if (mon.shiny) sl.shiny = true;
       } else {
         nextEncs.push({
           id: `sav_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
@@ -380,6 +377,7 @@ export function syncLivePartyIntoRun(
                   nickname: mon.nickname,
                   level: mon.level,
                   ability: mon.ability,
+                  shiny: mon.shiny,
                 }
               : { playerId: p.id, species: '', nickname: '', level: mon.level }
           ),
