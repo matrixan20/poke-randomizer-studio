@@ -605,7 +605,7 @@ export function LockeTrackerTab({
   const updateSlot = (
     encId: string,
     playerId: string,
-    patch: Partial<{ species: string; nickname: string; level: number }>
+    patch: Partial<{ species: string; nickname: string; level: number; shiny: boolean }>
   ) => {
     updateRun((r) => ({
       ...r,
@@ -1777,7 +1777,9 @@ export function LockeTrackerTab({
                             className={`flex flex-wrap items-center gap-1.5 rounded-lg border p-2 ${
                               slotStatus === 'dead'
                                 ? 'border-rose-500/50 bg-rose-950/30 opacity-75'
-                                : 'border-slate-800/90 bg-slate-900/70'
+                                : slot.shiny
+                                  ? 'border-yellow-400/55 bg-yellow-950/20'
+                                  : 'border-slate-800/90 bg-slate-900/70'
                             }`}
                           >
                             <span
@@ -1817,6 +1819,24 @@ export function LockeTrackerTab({
                               }`}
                               title="Nivel"
                             />
+                            {slotStatus !== 'dead' && slot.species.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => updateSlot(enc.id, pl.id, { shiny: !slot.shiny })}
+                                className={`rounded border px-1.5 py-1 text-[11px] font-bold transition ${
+                                  slot.shiny
+                                    ? 'bg-yellow-400/25 border-yellow-400/60 text-yellow-200'
+                                    : 'bg-slate-900 border-slate-700 text-slate-500 hover:border-yellow-400/50 hover:text-yellow-300'
+                                }`}
+                                title={
+                                  slot.shiny
+                                    ? 'Shiny ✨ activo en este vínculo (clic para quitar marca)'
+                                    : 'Marcar como Shiny ✨ (útil si reemplazaste tu Pokémon de esta ruta por un Shiny 2do+ manteniendo el vínculo)'
+                                }
+                              >
+                                ✨
+                              </button>
+                            )}
                             {slotStatus !== 'dead' && slot.species.trim() && (
                               <button
                                 type="button"
