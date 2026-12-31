@@ -13,7 +13,7 @@ import { calculateCritSurvival, estimatePokemonStat } from './universal/damageCa
 import { generateAntiSpoilerGuideHtml, parseGuideFromLog } from './universal/guideGenerator';
 import { computeAdjustedBossCount, computeAdjustedCap, GAME_LEVEL_CAPS } from './universal/levelCaps';
 import { LOCKE_GAME_PRESETS } from './universal/lockeRoutes';
-import { getModsForGame } from './universal/mods';
+import { CURATED_MODS, getModsForGame } from './universal/mods';
 import {
   buildTestPk4,
   buildTestPk5,
@@ -81,10 +81,16 @@ function testUniversalSettingsAndEncoder() {
   assert.equal(computeAdjustedBossCount(5, 2), 6, 'Boss team size must cap strictly at 6');
   assert.equal(computeAdjustedBossCount(1, 3), 1, 'Totem single-boss encounters stay at 1');
 
-  // Verify game-matched mods lookup
+  // Verify game-matched mods lookup & ensure zero generic/placeholder mod URLs
   const orasMods = getModsForGame('oras');
-  assert.ok(orasMods.matched.length >= 2, 'ORAS must auto-match curated 3DS mods');
+  assert.ok(orasMods.matched.length >= 4, 'ORAS must auto-match curated 3DS mods + visual cheats');
   assert.ok(orasMods.matched.every((m) => m.gameIds.includes('oras')));
+  assert.ok(CURATED_MODS.length >= 18, 'Curated mods catalog should cover Gen 3–8 comprehensively');
+  for (const mod of CURATED_MODS) {
+    assert.ok(mod.officialUrl.startsWith('https://'), `Mod ${mod.id} must use HTTPS`);
+    assert.notEqual(mod.officialUrl, 'https://projectpokemon.org', `Mod ${mod.id} must not be a generic homepage`);
+    assert.ok(mod.sourceLabel.length >= 5, `Mod ${mod.id} must include verified sourceLabel`);
+  }
   console.log('✓ Universal Settings, PRS2 codec, UPR-FVX encoder, Level Caps, Boss Counts & Mods passed');
 }
 

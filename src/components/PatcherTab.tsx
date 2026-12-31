@@ -7,6 +7,7 @@ import {
   FileCode2,
   FolderOpen,
   Layers,
+  ShieldCheck,
   Sparkles,
   Upload,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ const GAME_FILTER_PILLS: { id: string; label: string }[] = [
   { id: 'auto', label: '🎯 Mi juego cargado' },
   { id: 'all', label: 'Todos' },
   { id: 'oras', label: '3DS · ORAS' },
+  { id: 'xy', label: '3DS · X/Y' },
   { id: 'usum', label: '3DS · USUM' },
   { id: 'swsh', label: 'Switch · SwSh' },
   { id: 'platinum', label: 'NDS · Platino' },
@@ -382,10 +384,13 @@ function ModCard({ mod, highlighted }: { mod: ModEntry; highlighted: boolean }) 
         href={mod.officialUrl}
         target="_blank"
         rel="noreferrer"
-        className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/15 hover:bg-violet-500/25 px-3 py-2 text-xs font-bold text-violet-100 transition-colors"
+        className="inline-flex items-center justify-between gap-2 rounded-lg border border-violet-500/40 bg-violet-500/15 hover:bg-violet-500/25 px-3 py-2 text-xs font-bold text-violet-100 transition-colors"
       >
-        <ExternalLink className="h-3.5 w-3.5" />
-        <span>Ir a Descarga Oficial</span>
+        <span className="inline-flex items-center gap-1.5 min-w-0">
+          <ShieldCheck className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
+          <span className="truncate">{mod.sourceLabel}</span>
+        </span>
+        <ExternalLink className="h-3.5 w-3.5 shrink-0" />
       </a>
     </div>
   );
