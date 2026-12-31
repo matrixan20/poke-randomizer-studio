@@ -683,40 +683,55 @@ function stopOnlineTunnel(): void {
   publicTunnelUrl = null;
 }
 
-async function startOnlineTunnel(): Promise<string> {
-  if (publicTunnelUrl && tunnelProc && !tunnelProc.killed) {
-    return publicTunnelUrl;
+async function verifyTunnelReachable(url: string, attempts = 4, delayMs = 2000): Promise<boolean> {
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const resp = await fetch(`${url}/api/status`, {
+        signal: AbortSignal.timeout(4500),
+        headers: { 'User-Agent': 'PokeRandomizerStudio/2.6' },
+      });
+      if (resp.ok) return true;
+    } catch {
+      // DNS or TLS cert still propagating
+    }
+    if (i < attempts - 1) {
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
   }
-  stopOnlineTunnel();
-  tunnelLastError = null;
-  const bin = await ensureCloudflaredBinary();
+  return false;
+}
 
-  return await new Promise<string>((resolve, reject) => {
-    const proc = spawn(bin, ['tunnel', '--url', `http://127.0.0.1:${PORT}`, '--no-autoupdate'], {
+function spawnTunnelProvider(
+  exe: string,
+  args: string[],
+  urlRegex: RegExp,
+  timeoutMs: number
+): Promise<{ proc: ChildProcess; url: string }> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(exe, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
-    tunnelProc = proc;
-
     let settled = false;
-    const timeout = setTimeout(() => {
+    const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
-        tunnelLastError = 'Tiempo agotado esperando la URL pública de Cloudflare Tunnel.';
-        stopOnlineTunnel();
-        reject(new Error(tunnelLastError));
+        try {
+          proc.kill();
+        } catch {
+          // ignore
+        }
+        reject(new Error(`Timeout esperando URL pública (${path.basename(exe)})`));
       }
-    }, 25_000);
+    }, timeoutMs);
 
     const handleChunk = (chunk: Buffer) => {
       const text = chunk.toString('utf8');
-      const match = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+      const match = text.match(urlRegex);
       if (match && !settled) {
         settled = true;
-        clearTimeout(timeout);
-        publicTunnelUrl = match[0];
-        for (const r of coopRooms.values()) broadcastCoopRoom(r);
-        resolve(publicTunnelUrl);
+        clearTimeout(timer);
+        resolve({ proc, url: match[0] });
       }
     };
 
@@ -725,19 +740,113 @@ async function startOnlineTunnel(): Promise<string> {
     proc.on('error', (err) => {
       if (!settled) {
         settled = true;
-        clearTimeout(timeout);
-        tunnelLastError = err.message;
-        stopOnlineTunnel();
+        clearTimeout(timer);
         reject(err);
       }
     });
-    proc.on('exit', () => {
-      if (tunnelProc === proc) {
-        tunnelProc = null;
-        publicTunnelUrl = null;
+    proc.on('exit', (code) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error(`Túnel terminó inesperadamente (código ${code ?? 'null'})`));
       }
     });
   });
+}
+
+async function startOnlineTunnel(): Promise<string> {
+  if (publicTunnelUrl && tunnelProc && !tunnelProc.killed) {
+    return publicTunnelUrl;
+  }
+  stopOnlineTunnel();
+  tunnelLastError = null;
+
+  const candidates: { name: string; run: () => Promise<{ proc: ChildProcess; url: string }> }[] = [
+    {
+      name: 'Cloudflare',
+      run: async () => {
+        const bin = await ensureCloudflaredBinary();
+        return spawnTunnelProvider(
+          bin,
+          ['tunnel', '--url', `http://127.0.0.1:${PORT}`, '--no-autoupdate'],
+          /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i,
+          18_000
+        );
+      },
+    },
+    {
+      name: 'localhost.run',
+      run: () =>
+        spawnTunnelProvider(
+          'ssh',
+          [
+            '-o',
+            'StrictHostKeyChecking=no',
+            '-o',
+            'UserKnownHostsFile=NUL',
+            '-o',
+            'ServerAliveInterval=30',
+            '-R',
+            `80:127.0.0.1:${PORT}`,
+            'nokey@localhost.run',
+          ],
+          /https:\/\/[a-z0-9.-]+\.lhr\.life/i,
+          16_000
+        ),
+    },
+    {
+      name: 'Serveo',
+      run: () =>
+        spawnTunnelProvider(
+          'ssh',
+          [
+            '-o',
+            'StrictHostKeyChecking=no',
+            '-o',
+            'UserKnownHostsFile=NUL',
+            '-o',
+            'ServerAliveInterval=30',
+            '-R',
+            `80:127.0.0.1:${PORT}`,
+            'serveo.net',
+          ],
+          /https:\/\/[a-z0-9.-]+\.serveo[a-z0-9.-]*/i,
+          16_000
+        ),
+    },
+  ];
+
+  const errors: string[] = [];
+  for (const cand of candidates) {
+    try {
+      const { proc, url } = await cand.run();
+      const reachable = await verifyTunnelReachable(url, 4, 2000);
+      if (reachable) {
+        tunnelProc = proc;
+        publicTunnelUrl = url;
+        proc.on('exit', () => {
+          if (tunnelProc === proc) {
+            tunnelProc = null;
+            publicTunnelUrl = null;
+            for (const r of coopRooms.values()) broadcastCoopRoom(r);
+          }
+        });
+        for (const r of coopRooms.values()) broadcastCoopRoom(r);
+        return url;
+      }
+      try {
+        proc.kill();
+      } catch {
+        // ignore
+      }
+      errors.push(`${cand.name}: DNS/HTTPS no respondió (${url})`);
+    } catch (err: unknown) {
+      errors.push(`${cand.name}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  tunnelLastError = `No se pudo abrir un túnel público verificable (${errors.join(' | ')})`;
+  throw new Error(tunnelLastError);
 }
 
 process.on('SIGINT', () => {
