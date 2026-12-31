@@ -1135,9 +1135,28 @@ const server = http.createServer(async (req, res) => {
           : kind === 'guide'
             ? 'text/html; charset=utf-8'
             : 'application/octet-stream';
+      const rangeHeader = req.headers.range;
+      if (rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader)) {
+        const [startStr, endStr] = rangeHeader.replace(/^bytes=/, '').split('-');
+        const start = startStr ? Math.min(Number(startStr), stat.size - 1) : 0;
+        const end = endStr ? Math.min(Number(endStr), stat.size - 1) : stat.size - 1;
+        if (start <= end && start >= 0) {
+          res.writeHead(206, {
+            'Content-Type': contentType,
+            'Content-Length': end - start + 1,
+            'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Disposition': `attachment; filename="${fileName}"`,
+            'Access-Control-Allow-Origin': '*',
+          });
+          fs.createReadStream(filePath, { start, end }).pipe(res);
+          return;
+        }
+      }
       res.writeHead(200, {
         'Content-Type': contentType,
         'Content-Length': stat.size,
+        'Accept-Ranges': 'bytes',
         'Content-Disposition': `attachment; filename="${fileName}"`,
         'Access-Control-Allow-Origin': '*',
       });
