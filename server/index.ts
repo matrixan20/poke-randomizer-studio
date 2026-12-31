@@ -39,6 +39,8 @@ const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(ROOT, 'dist');
+const SCRIPTS_DIR = path.join(ROOT, 'scripts');
+const UPR_CLI_RUNNER_CLASS = path.join(SCRIPTS_DIR, 'UprCliRunner.class');
 const ENGINE_DIR = path.join(ROOT, 'engine');
 const UPR_DIR = path.join(ENGINE_DIR, 'upr-fvx');
 const JAVA_BIN = path.join(UPR_DIR, 'java', 'bin', 'java.exe');
@@ -446,14 +448,20 @@ async function zipDirectory(srcDir: string, zipOutPath: string): Promise<void> {
       maxBuffer: 10 * 1024 * 1024,
     });
   } else {
+    if (fs.existsSync(zipOutPath)) {
+      fs.rmSync(zipOutPath, { force: true });
+    }
     await execFileAsync(
       'powershell.exe',
       [
         '-NoProfile',
         '-Command',
-        `Compress-Archive -Path '${srcDir}\\*' -DestinationPath '${zipOutPath}' -Force`,
+        'Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory($env:ZIP_SRC, $env:ZIP_DST, [System.IO.Compression.CompressionLevel]::Fastest, $false)',
       ],
-      { maxBuffer: 10 * 1024 * 1024 }
+      {
+        maxBuffer: 10 * 1024 * 1024,
+        env: { ...process.env, ZIP_SRC: srcDir, ZIP_DST: zipOutPath },
+      }
     );
   }
 }
@@ -507,21 +515,38 @@ async function runUprRandomizeForSeed(params: {
   const uprSettingsStr = encodeToUprFvxSettingsString(settings, baseNoExt, targetGen);
   const numericSeed = String(hashSeed(settings.seed || String(Date.now())));
 
-  const args = [
-    is3ds ? '-Xmx4096M' : '-Xmx2048M',
-    '-jar',
-    UPR_JAR,
-    'cli',
-    '-i',
-    inPath,
-    '-o',
-    outBasePath,
-    '-S',
-    uprSettingsStr,
-    '-z',
-    numericSeed,
-    '-l',
-  ];
+  const useShim = fs.existsSync(UPR_CLI_RUNNER_CLASS);
+  const args = useShim
+    ? [
+        is3ds ? '-Xmx4608M' : '-Xmx2048M',
+        '-cp',
+        `${UPR_JAR}${path.delimiter}${SCRIPTS_DIR}`,
+        'UprCliRunner',
+        '-i',
+        inPath,
+        '-o',
+        outBasePath,
+        '-S',
+        uprSettingsStr,
+        '-z',
+        numericSeed,
+        '-l',
+      ]
+    : [
+        is3ds ? '-Xmx4608M' : '-Xmx2048M',
+        '-jar',
+        UPR_JAR,
+        'cli',
+        '-i',
+        inPath,
+        '-o',
+        outBasePath,
+        '-S',
+        uprSettingsStr,
+        '-z',
+        numericSeed,
+        '-l',
+      ];
   if (saveAsLayeredFs) {
     args.push('-d');
   }
@@ -539,7 +564,10 @@ async function runUprRandomizeForSeed(params: {
     const e = execErr as { stdout?: string; stderr?: string; message?: string };
     const rawErr = `${e.stderr || ''}\n${e.stdout || ''}`.trim();
     let friendly = 'UPR-FVX no pudo randomizar esta ROM.';
-    if (rawErr.includes('formeNumber')) {
+    if (rawErr.includes('EXTRA_MEMORY_NOT_AVAILABLE')) {
+      friendly =
+        'Java no pudo reservar suficiente RAM (4.5 GB) para esta ROM de 3DS. Cierra programas pesados e inténtalo de nuevo.';
+    } else if (rawErr.includes('formeNumber')) {
       friendly =
         'Esta ROM hack modificó índices de formas internas que UPR-FVX no reconoce (ej. Sacred Gold hack español). Prueba con la ROM base limpia (HeartGold/SoulSilver/Platino/Rubí Omega) o usa el modo Offline para Platino/Renegade Platinum.';
     } else if (rawErr.includes('Could not load') || rawErr.includes('NOT_SUPPORTED')) {

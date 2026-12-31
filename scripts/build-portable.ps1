@@ -40,7 +40,7 @@ try {
 
   $bundleScripts = Join-Path $bundleDir 'scripts'
   New-Item -ItemType Directory -Force -Path $bundleScripts | Out-Null
-  foreach ($sf in @('launch-desktop.ps1', 'launch-silent.vbs', 'create-shortcut.ps1')) {
+  foreach ($sf in @('launch-desktop.ps1', 'launch-silent.vbs', 'create-shortcut.ps1', 'UprCliRunner.class')) {
     Copy-Item (Join-Path $root "scripts\$sf") $bundleScripts -Force
   }
 
