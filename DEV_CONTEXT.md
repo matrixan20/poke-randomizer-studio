@@ -99,6 +99,10 @@
   - Catálogo ampliado a **20 mods oficiales auditados (Gen 3–8)** con fuentes verificadas (`sourceLabel` + enlaces HTTP verificados; corregidos 3 IDs rotos de foros antiguos y 2 enlaces genéricos), incluyendo Sin Bordes + 60 FPS 3DS, Rutile Ruby/Star Sapphire, Rising Ruby, Eternal X/Wilting Y, Supernova Sun/Penumbra Moon, Photonic Sun, Divine Sword/Blessed Shield, Switch 60 FPS (`theboy181`), Renegade Platinum, Following Renegade ES, Sacred Gold, Boundless Black 2, Blaze Black 2 Redux, Radical Red, Emerald Imperium, Unbound, Inclement Emerald y Modern Emerald.
 - **Calculadora de Captura completa (`catchCalculator.ts`, `typeData.ts`, `PokeInfoTab.tsx`):**
   - Incluye las **21 Poké Balls con ratio distinto** (Poké, Super, Ultra, Master, Veloz, Ocaso, Turno, Malla, Nido, Buceo, Acopio, Nivel, Cebo, Rápida, Peso, Luna, Amor, Ensueño, Ente, Safari y Competi), pesos oficiales (`weightKg`) para los 1.219 Pokémon/formas, detección automática de Velocidad Base ≥ 100, familia Piedra Lunar y Ultraentes, fórmulas separadas para Gen 3–4 / Gen 5–6 / Gen 7 / Gen 8–9 y `%` en vivo en cada botón.
+- **Privacidad Real Anti-Spoiler en Dualocke y SoulDual 2v2 (`soullink.ts`, `server/index.ts`, `LockeTrackerTab.tsx`, `SessionLobbyPanel.tsx`, `App.tsx`):**
+  - Filtrado **en el servidor (REST + SSE por cliente)** y en la UI: en **Dualocke (FFA)** cada jugador solo recibe/ve su propio equipo, `.sav` en vivo, alertas de 0 PS, capturas, caídos, notas de muerte, Shinies Comodín, debilidades, seed, Guía y `.txt`. En **SoulDual 2v2**, cada pareja ve a su compañero SoulLink y nunca al equipo rival.
+  - `POST /api/coop/:code/state` fusiona por ámbito (`mergeScopedRunUpdate` con `actorPlayerId`) para que editar tus rutas jamás borre los datos ocultos del rival.
+  - En **Salón de la Fama** existe el botón *"Fin de partida: Revelar todos para Tarjeta Final"* (`?revealAll=1`) para generar la tarjeta grupal completa recién al terminar la aventura.
 
 ---
 

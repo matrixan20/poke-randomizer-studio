@@ -166,7 +166,8 @@ export default function App() {
     }
     const clean = code.trim().toUpperCase();
     if (!clean) return;
-    const es = new EventSource(`/api/coop/${clean}/stream`);
+    const qs = playerNameHint.trim() ? `?player=${encodeURIComponent(playerNameHint.trim())}` : '';
+    const es = new EventSource(`/api/coop/${clean}/stream${qs}`);
     es.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data) as ActiveRoomSnapshot;
@@ -222,7 +223,8 @@ export default function App() {
           setUrlRoomInfo({ code: qRoom, player: qPlayer });
           setMyPlayerName(qPlayer || '');
           try {
-            const rRoom = await fetch(`/api/coop/${encodeURIComponent(qRoom)}`);
+            const qParam = qPlayer ? `?player=${encodeURIComponent(qPlayer)}` : '';
+            const rRoom = await fetch(`/api/coop/${encodeURIComponent(qRoom)}${qParam}`);
             if (rRoom.ok) {
               const roomData = (await rRoom.json()) as ActiveRoomSnapshot;
               setActiveRoom(roomData);
@@ -508,6 +510,7 @@ export default function App() {
     setActiveRoom(updatedRoom);
     setMyPlayerName(claimed.name);
     setUrlRoomInfo({ code: updatedRoom.code, player: claimed.name });
+    subscribeLobbyRoom(updatedRoom.code, claimed.name);
     if (updatedRoom.settingsCode) {
       try {
         const decoded = decodeUniversalCode(updatedRoom.settingsCode);

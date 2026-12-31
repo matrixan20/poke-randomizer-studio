@@ -24,6 +24,10 @@ import {
   PlayerPackInfo,
   RouteCatchCheckin,
   SoulLinkRun,
+  getVisiblePlayerIds,
+  isCompetitivePrivateMode,
+  mergeScopedRunUpdate,
+  redactRunForViewer,
   syncLivePartyIntoRun,
 } from '../src/core/universal/soullink';
 import { encodeToUprFvxSettingsString } from '../src/core/universal/uprFvxEncoder';
@@ -89,6 +93,13 @@ interface SaveWatcherHandle {
   interval: NodeJS.Timeout;
 }
 
+interface CoopSseClient {
+  res: http.ServerResponse;
+  viewerPlayerId: string | null;
+  viewerPlayerName: string | null;
+  revealAll: boolean;
+}
+
 // Real-time Central Room supporting Solo / Dualocke / SoulLink / SoulDual 2v2 with Scoped Channels!
 interface CoopRoom {
   code: string;
@@ -101,7 +112,7 @@ interface CoopRoom {
   catchCheckinsByScope: Record<string, RouteCatchCheckin | null>;
   liveTelemetryByPlayer: Record<string, LivePlayerTelemetry>;
   watchedSaves: Record<string, SaveWatcherHandle>;
-  clients: Set<http.ServerResponse>;
+  clients: Set<CoopSseClient>;
   updatedAt: number;
 }
 
@@ -190,22 +201,94 @@ function getPrimaryCombatAlert(room: CoopRoom): CoopCombatAlert | null {
   return null;
 }
 
-function serializeRoomPayload(room: CoopRoom) {
+function resolveViewerPlayerId(
+  room: CoopRoom,
+  playerIdHint?: string | null,
+  playerNameHint?: string | null
+): string | null {
+  if (playerIdHint) {
+    const byId = room.run.players.find((p) => p.id === playerIdHint);
+    if (byId) return byId.id;
+  }
+  if (playerNameHint) {
+    const clean = playerNameHint.trim().toLowerCase();
+    const byName = room.run.players.find((p) => p.name.trim().toLowerCase() === clean);
+    if (byName) return byName.id;
+  }
+  return null;
+}
+
+function serializeRoomPayload(
+  room: CoopRoom,
+  viewerPlayerId?: string | null,
+  revealAll = false
+) {
+  const privateMode = isCompetitivePrivateMode(room.run.mode) && !revealAll;
+  const visibleIds = getVisiblePlayerIds(room.run, viewerPlayerId, revealAll);
+  const viewer = viewerPlayerId ? room.run.players.find((p) => p.id === viewerPlayerId) : null;
+  const viewerTeamId = viewer?.teamId || null;
+
   const watchedSavePaths: Record<string, string> = {};
   for (const [pid, w] of Object.entries(room.watchedSaves || {})) {
-    watchedSavePaths[pid] = w.filePath;
+    if (!privateMode || visibleIds.has(pid)) {
+      watchedSavePaths[pid] = w.filePath;
+    }
   }
+
+  const filteredTelemetry: Record<string, LivePlayerTelemetry> = {};
+  for (const [pid, tel] of Object.entries(room.liveTelemetryByPlayer || {})) {
+    if (!privateMode || visibleIds.has(pid)) {
+      filteredTelemetry[pid] = tel;
+    }
+  }
+
+  const filteredAlerts: Record<string, CoopCombatAlert | null> = {};
+  for (const [scope, alert] of Object.entries(room.combatAlertsByScope || {})) {
+    if (!privateMode || scope === 'global' || (viewerTeamId && scope === viewerTeamId)) {
+      filteredAlerts[scope] = alert;
+    }
+  }
+
+  const filteredCheckins: Record<string, RouteCatchCheckin | null> = {};
+  for (const [scope, ck] of Object.entries(room.catchCheckinsByScope || {})) {
+    if (!privateMode || scope === 'global' || (viewerTeamId && scope === viewerTeamId)) {
+      filteredCheckins[scope] = ck;
+    }
+  }
+
+  const filteredPacks: Record<string, PlayerPackInfo> = {};
+  for (const [pid, pack] of Object.entries(room.packs || {})) {
+    if (!privateMode || visibleIds.has(pid)) {
+      filteredPacks[pid] = pack;
+    } else {
+      filteredPacks[pid] = {
+        ...pack,
+        seed: room.run.distinctSeeds ? '🔒 Privado' : pack.seed,
+        romUrl: '',
+        guideUrl: null,
+        logUrl: null,
+        starters: [],
+      };
+    }
+  }
+
+  const primaryAlert =
+    filteredAlerts['global']?.active
+      ? filteredAlerts['global']
+      : (viewerTeamId && filteredAlerts[viewerTeamId]?.active ? filteredAlerts[viewerTeamId] : null) ||
+        (!privateMode ? getPrimaryCombatAlert(room) : null);
+
   return {
     code: room.code,
-    run: room.run,
+    run: redactRunForViewer(room.run, viewerPlayerId, revealAll),
     settingsCode: room.settingsCode,
     gameName: room.gameName,
-    packs: room.packs,
+    packs: filteredPacks,
     packGenStatus: room.packGenStatus || null,
-    combatAlert: getPrimaryCombatAlert(room),
-    combatAlertsByScope: room.combatAlertsByScope,
-    catchCheckinsByScope: room.catchCheckinsByScope,
-    liveTelemetryByPlayer: room.liveTelemetryByPlayer,
+    combatAlert: primaryAlert,
+    combatAlertsByScope: filteredAlerts,
+    catchCheckinsByScope: filteredCheckins,
+    liveTelemetryByPlayer: filteredTelemetry,
     watchedSavePaths,
     onlineCount: room.clients.size,
     publicUrl: publicTunnelUrl,
@@ -342,10 +425,11 @@ function readJsonBody<T>(req: http.IncomingMessage): Promise<T> {
 }
 
 function broadcastCoopRoom(room: CoopRoom): void {
-  const payload = `data: ${JSON.stringify(serializeRoomPayload(room))}\n\n`;
   for (const client of room.clients) {
     try {
-      client.write(payload);
+      const resolvedPid = resolveViewerPlayerId(room, client.viewerPlayerId, client.viewerPlayerName);
+      const payload = `data: ${JSON.stringify(serializeRoomPayload(room, resolvedPid, client.revealAll))}\n\n`;
+      client.res.write(payload);
     } catch {
       room.clients.delete(client);
     }
@@ -1277,14 +1361,20 @@ const server = http.createServer(async (req, res) => {
       };
       coopRooms.set(code, room);
       saveRoomToDisk(room);
-      return sendJson(res, 200, serializeRoomPayload(room));
+      return sendJson(res, 200, serializeRoomPayload(room, room.run.players[0]?.id || 'p1'));
     }
 
     if (pathname.startsWith('/api/coop/') && req.method === 'GET' && !pathname.endsWith('/stream')) {
       const code = pathname.split('/')[3]?.toUpperCase();
       const room = coopRooms.get(code || '');
       if (!room) return sendJson(res, 404, { error: `Sala ${code} no encontrada.` });
-      return sendJson(res, 200, serializeRoomPayload(room));
+      const viewerPid = resolveViewerPlayerId(
+        room,
+        urlObj.searchParams.get('playerId'),
+        urlObj.searchParams.get('player')
+      );
+      const revealAll = urlObj.searchParams.get('revealAll') === '1';
+      return sendJson(res, 200, serializeRoomPayload(room, viewerPid, revealAll));
     }
 
     if (pathname.startsWith('/api/coop/') && req.method === 'GET' && pathname.endsWith('/stream')) {
@@ -1293,6 +1383,12 @@ const server = http.createServer(async (req, res) => {
       if (!room) {
         return sendJson(res, 404, { error: `Sala ${code} no encontrada.` });
       }
+      const sseClient: CoopSseClient = {
+        res,
+        viewerPlayerId: urlObj.searchParams.get('playerId'),
+        viewerPlayerName: urlObj.searchParams.get('player'),
+        revealAll: urlObj.searchParams.get('revealAll') === '1',
+      };
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
@@ -1300,7 +1396,7 @@ const server = http.createServer(async (req, res) => {
         'X-Accel-Buffering': 'no',
         'Access-Control-Allow-Origin': '*',
       });
-      room.clients.add(res);
+      room.clients.add(sseClient);
       broadcastCoopRoom(room);
       // Keep-alive ping every 20s so Cloudflare / localhost.run tunnels never kill idle SSE streams
       const pingTimer = setInterval(() => {
@@ -1308,12 +1404,12 @@ const server = http.createServer(async (req, res) => {
           res.write(': ping\n\n');
         } catch {
           clearInterval(pingTimer);
-          room.clients.delete(res);
+          room.clients.delete(sseClient);
         }
       }, 20_000);
       req.on('close', () => {
         clearInterval(pingTimer);
-        room.clients.delete(res);
+        room.clients.delete(sseClient);
         broadcastCoopRoom(room);
       });
       return;
@@ -1412,7 +1508,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, {
           ok: true,
           player: p,
-          room: serializeRoomPayload(room),
+          room: serializeRoomPayload(room, p.id),
         });
       }
 
@@ -1533,7 +1629,7 @@ const server = http.createServer(async (req, res) => {
           room.updatedAt = Date.now();
           saveRoomToDisk(room);
           broadcastCoopRoom(room);
-          return sendJson(res, 200, serializeRoomPayload(room));
+          return sendJson(res, 200, serializeRoomPayload(room, room.run.players[0]?.id || 'p1'));
         } catch (err: unknown) {
           room.packGenStatus = null;
           broadcastCoopRoom(room);
@@ -1646,7 +1742,7 @@ const server = http.createServer(async (req, res) => {
           room.updatedAt = Date.now();
           saveRoomToDisk(room);
           broadcastCoopRoom(room);
-          return sendJson(res, 200, serializeRoomPayload(room));
+          return sendJson(res, 200, serializeRoomPayload(room, room.run.players[0]?.id || 'p1'));
         } catch (err: unknown) {
           room.packGenStatus = null;
           broadcastCoopRoom(room);
@@ -1658,9 +1754,9 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (action === 'state') {
-        const body = await readJsonBody<{ run: SoulLinkRun; settingsCode?: string }>(req);
+        const body = await readJsonBody<{ run: SoulLinkRun; settingsCode?: string; actorPlayerId?: string }>(req);
         if (body?.run) {
-          room.run = body.run;
+          room.run = mergeScopedRunUpdate(room.run, body.run, body.actorPlayerId);
           if (body.settingsCode) room.settingsCode = body.settingsCode;
           room.updatedAt = Date.now();
           saveRoomToDisk(room);

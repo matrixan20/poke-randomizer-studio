@@ -46,7 +46,10 @@ import {
   applyChainDeath,
   createSoulLinkRun,
   detectDupesInRun,
+  getDeathNoteForTeam,
+  getEncounterStatusForTeam,
   getSlotStatus,
+  isCompetitivePrivateMode,
   migrateLegacyRun,
   parseShowdownBattleLog,
   shuffleSoulDualTeams,
@@ -150,7 +153,7 @@ export function LockeTrackerTab({
   const [catchCheckinsByScope, setCatchCheckinsByScope] = useState<Record<string, RouteCatchCheckin | null>>({});
   const [liveTelemetryByPlayer, setLiveTelemetryByPlayer] = useState<Record<string, LivePlayerTelemetry>>({});
   const [watchedSavePaths, setWatchedSavePaths] = useState<Record<string, string>>({});
-  const [privateTeamView, setPrivateTeamView] = useState<boolean>(true);
+  const [hofRevealAll, setHofRevealAll] = useState<boolean>(false);
   const [alertRouteInput, setAlertRouteInput] = useState<string>('');
   const [checkinSpeciesDraft, setCheckinSpeciesDraft] = useState<string>('');
   const [checkinNickDraft, setCheckinNickDraft] = useState<string>('');
@@ -215,9 +218,10 @@ export function LockeTrackerTab({
         activeRun.players[0])) ||
     fallbackPlayer;
 
-  // Channel Scope: isolates Equipo A vs Equipo B inside 1 Central Server when in SoulDual 2v2!
+  // Channel Scope: isolates EVERY player in Dualocke FFA and Equipo A vs Equipo B in SoulDual 2v2!
+  const isPrivateMode = Boolean(activeRun && isCompetitivePrivateMode(activeRun.mode));
   const activeScope =
-    activeRun?.mode === 'souldual_teams'
+    activeRun?.mode === 'souldual_teams' || activeRun?.mode === 'dual'
       ? activePlayer.teamId
       : activeRun?.mode === 'soullink'
         ? 'coop'
@@ -225,11 +229,14 @@ export function LockeTrackerTab({
 
   const visiblePlayers = useMemo(() => {
     if (!activeRun) return [];
-    if (activeRun.mode === 'souldual_teams' && privateTeamView) {
+    if (activeRun.mode === 'dual') {
+      return [activePlayer];
+    }
+    if (activeRun.mode === 'souldual_teams') {
       return activeRun.players.filter((p) => p.teamId === activePlayer.teamId);
     }
     return activeRun.players;
-  }, [activeRun, activePlayer.teamId, privateTeamView]);
+  }, [activeRun, activePlayer]);
 
   // Active combat alert visible to this player: global Dual alert OR own team's scoped alert!
   const combatAlert: CoopCombatAlert | null =
@@ -237,16 +244,16 @@ export function LockeTrackerTab({
       ? combatAlertsByScope['global']
       : combatAlertsByScope[activeScope]?.active
         ? combatAlertsByScope[activeScope]
-        : !privateTeamView
-          ? Object.values(combatAlertsByScope).find((a) => a?.active) || null
-          : null;
+        : null;
 
   const activeCatchCheckin: RouteCatchCheckin | null =
-    catchCheckinsByScope[activeScope]?.active
-      ? catchCheckinsByScope[activeScope]
-      : catchCheckinsByScope['global']?.active
-        ? catchCheckinsByScope['global']
-        : null;
+    activeRun?.mode === 'dual'
+      ? null
+      : catchCheckinsByScope[activeScope]?.active
+        ? catchCheckinsByScope[activeScope]
+        : catchCheckinsByScope['global']?.active
+          ? catchCheckinsByScope['global']
+          : null;
 
   const alertTargetPlayers = useMemo(() => {
     if (!activeRun) return [];
@@ -258,13 +265,14 @@ export function LockeTrackerTab({
   }, [combatAlert, activeRun]);
 
   // Push state to Co-op Room whenever local activeRun changes (unless it came from SSE)
+  // Sends actorPlayerId so the server strictly merges ONLY our own player/team scope in Dual/SoulDual!
   const pushCoopState = async (nextRun: SoulLinkRun) => {
     if (!roomCode || !serverOnline || skipNextPushRef.current) return;
     try {
       await fetch(`/api/coop/${roomCode}/state`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ run: nextRun }),
+        body: JSON.stringify({ run: nextRun, actorPlayerId: activePlayer.id }),
       });
     } catch {
       // ignore transient network errors
@@ -283,14 +291,19 @@ export function LockeTrackerTab({
     );
   };
 
-  // Connect to Co-op SSE stream
-  const connectRoomStream = (code: string) => {
+  // Connect to Co-op SSE stream (passes player name so server redacts rival teams in Dual/SoulDual!)
+  const connectRoomStream = (code: string, playerNameOverride?: string, revealAllFlag = false) => {
     if (esRef.current) {
       esRef.current.close();
       esRef.current = null;
     }
     const clean = code.trim().toUpperCase();
-    const es = new EventSource(`/api/coop/${clean}/stream`);
+    const who = (playerNameOverride ?? myCoopName ?? initialPlayerName ?? '').trim();
+    const qsParams = new URLSearchParams();
+    if (who) qsParams.set('player', who);
+    if (revealAllFlag) qsParams.set('revealAll', '1');
+    const qs = qsParams.toString() ? `?${qsParams.toString()}` : '';
+    const es = new EventSource(`/api/coop/${clean}/stream${qs}`);
     es.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data) as {
@@ -327,9 +340,10 @@ export function LockeTrackerTab({
             return exists ? prev.map((r) => (r.id === msg.run.id ? msg.run : r)) : [msg.run, ...prev];
           });
           setActiveRunId(msg.run.id);
-          if (initialPlayerName) {
+          const targetName = who || initialPlayerName || '';
+          if (targetName) {
             const pIdx = msg.run.players.findIndex(
-              (p) => p.name.toLowerCase() === initialPlayerName.toLowerCase()
+              (p) => p.name.toLowerCase() === targetName.toLowerCase()
             );
             if (pIdx >= 0) {
               setSelectedPlayerIdx(pIdx);
@@ -353,12 +367,20 @@ export function LockeTrackerTab({
 
   useEffect(() => {
     if (initialRoomCode && serverOnline && !roomCode) {
-      connectRoomStream(initialRoomCode);
+      connectRoomStream(initialRoomCode, initialPlayerName || myCoopName);
     }
     return () => {
       if (esRef.current) esRef.current.close();
     };
   }, [initialRoomCode, serverOnline]);
+
+  // Re-sync SSE viewer scope if initialPlayerName updates after claiming a name in Step 2 Lobby
+  useEffect(() => {
+    if (roomCode && serverOnline && initialPlayerName && initialPlayerName.toLowerCase() !== myCoopName.toLowerCase()) {
+      setMyCoopName(initialPlayerName);
+      connectRoomStream(roomCode, initialPlayerName, hofRevealAll);
+    }
+  }, [initialPlayerName]);
 
   const handleCreateCoopRoom = async () => {
     try {
@@ -370,10 +392,10 @@ export function LockeTrackerTab({
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || 'Error creando sala');
       setMyCoopName(activePlayer.name);
-      connectRoomStream(data.code);
-      setFeedback(`¡Sala Co-op ${data.code} creada con tus reglas! Copia el enlace individual de cada jugador abajo.`);
+      connectRoomStream(data.code, activePlayer.name);
+      setFeedback(`¡Sala ${data.code} creada con tus reglas! Comparte el link para que tus amigos entren.`);
     } catch (e) {
-      setFeedback(e instanceof Error ? e.message : 'No se pudo crear la sala Co-op');
+      setFeedback(e instanceof Error ? e.message : 'No se pudo crear la sala');
     }
   };
 
@@ -411,7 +433,7 @@ export function LockeTrackerTab({
     } else if (activePlayer) {
       setMyCoopName(activePlayer.name);
     }
-    connectRoomStream(cleanCode);
+    connectRoomStream(cleanCode, chosenName || activePlayer?.name || '');
     setFeedback(`Conectado a la sala ${cleanCode}${chosenName ? ` como ${chosenName}` : ''}.`);
   };
 
@@ -628,7 +650,27 @@ export function LockeTrackerTab({
   const updateEncounter = (encId: string, patch: Partial<LinkedRouteEncounter>) => {
     updateRun((r) => ({
       ...r,
-      encounters: r.encounters.map((e) => (e.id === encId ? { ...e, ...patch } : e)),
+      encounters: r.encounters.map((e) => {
+        if (e.id !== encId) return e;
+        if (isCompetitivePrivateMode(r.mode)) {
+          const nextTeamStatuses = { ...(e.teamStatuses || {}) };
+          if (patch.status) nextTeamStatuses[activePlayer.teamId] = patch.status;
+          const nextDeathNotesByTeam = { ...(e.deathNotesByTeam || {}) };
+          if (patch.deathNote !== undefined) {
+            if (patch.deathNote) nextDeathNotesByTeam[activePlayer.teamId] = patch.deathNote;
+            else delete nextDeathNotesByTeam[activePlayer.teamId];
+          }
+          return {
+            ...e,
+            ...patch,
+            status: e.status, // keep shared status untouched; per-team status is authoritative in private modes!
+            deathNote: undefined,
+            teamStatuses: nextTeamStatuses,
+            deathNotesByTeam: nextDeathNotesByTeam,
+          };
+        }
+        return { ...e, ...patch };
+      }),
     }));
   };
 
@@ -695,15 +737,21 @@ export function LockeTrackerTab({
 
   const stats = useMemo(() => {
     if (!activeRun) return { team: [], box: [], dead: [], pending: [], overCap: [] };
-    const list = activeRun.encounters;
-    const team = list.filter((e) => e.status === 'team');
-    const box = list.filter((e) => e.status === 'box');
-    const dead = list.filter((e) => e.status === 'dead');
-    const pending = list.filter((e) => e.status === 'pending');
+    const visibleIdSet = new Set(visiblePlayers.map((p) => p.id));
+    const list = activeRun.encounters.filter(
+      (e) => !e.ownerTeamId || e.ownerTeamId === activePlayer.teamId
+    );
+    const getSt = (e: LinkedRouteEncounter) =>
+      getEncounterStatusForTeam(activeRun, e, activePlayer.teamId);
+    const team = list.filter((e) => getSt(e) === 'team');
+    const box = list.filter((e) => getSt(e) === 'box');
+    const dead = list.filter((e) => getSt(e) === 'dead');
+    const pending = list.filter((e) => getSt(e) === 'pending');
     const overCap: { player: string; mon: string; level: number }[] = [];
     if (currentCap) {
       for (const enc of team) {
         for (const sl of enc.slots) {
+          if (!visibleIdSet.has(sl.playerId)) continue;
           if (sl.species.trim() && sl.level > currentCap.cap) {
             const pl = activeRun.players.find((p) => p.id === sl.playerId);
             overCap.push({
@@ -716,7 +764,7 @@ export function LockeTrackerTab({
       }
     }
     return { team, box, dead, pending, overCap };
-  }, [activeRun, currentCap]);
+  }, [activeRun, currentCap, activePlayer.teamId, visiblePlayers]);
 
   const missingPresetCount = useMemo(() => {
     if (!activeRun) return 0;
@@ -738,18 +786,23 @@ export function LockeTrackerTab({
 
   const visibleEncounters = useMemo(() => {
     if (!activeRun) return [];
+    const visibleIdSet = new Set(visiblePlayers.map((p) => p.id));
     const q = search.trim().toLowerCase();
     return activeRun.encounters.filter((e) => {
+      if (e.ownerTeamId && e.ownerTeamId !== activePlayer.teamId) return false;
+      const effStatus = getEncounterStatusForTeam(activeRun, e, activePlayer.teamId);
       if (filter === 'routes' && (isEventEncounter(e.route, e.kind) || isShinyEncounter(e.route, e.kind))) return false;
       if (filter === 'events' && !isEventEncounter(e.route, e.kind) && !isShinyEncounter(e.route, e.kind)) return false;
-      if (filter !== 'all' && filter !== 'routes' && filter !== 'events' && e.status !== filter) return false;
+      if (filter !== 'all' && filter !== 'routes' && filter !== 'events' && effStatus !== filter) return false;
       if (!q) return true;
       if (e.route.toLowerCase().includes(q)) return true;
       return e.slots.some(
-        (s) => s.species.toLowerCase().includes(q) || s.nickname.toLowerCase().includes(q)
+        (s) =>
+          visibleIdSet.has(s.playerId) &&
+          (s.species.toLowerCase().includes(q) || s.nickname.toLowerCase().includes(q))
       );
     });
-  }, [activeRun, filter, search]);
+  }, [activeRun, filter, search, activePlayer.teamId, visiblePlayers]);
 
   const handleCreateRun = () => {
     const count = newMode === 'solo' ? 1 : newMode === 'souldual_teams' ? 4 : newPlayerCount;
@@ -782,24 +835,30 @@ export function LockeTrackerTab({
         : kind === 'event' && !isEventEncounter(raw)
           ? `Evento · ${raw}`
           : raw;
-    updateRun((r) => ({
-      ...r,
-      encounters: [
-        ...r.encounters,
-        {
-          id: `${kind}_${Date.now()}`,
-          route: name,
-          kind,
-          status: kind === 'shiny' ? 'team' : 'pending',
-          slots: r.players.map((p) => ({
-            playerId: p.id,
-            species: '',
-            nickname: '',
-            level: 5,
-          })),
-        },
-      ],
-    }));
+    updateRun((r) => {
+      const priv = isCompetitivePrivateMode(r.mode);
+      const initSt: EncounterStatus = kind === 'shiny' ? 'team' : 'pending';
+      return {
+        ...r,
+        encounters: [
+          ...r.encounters,
+          {
+            id: `${kind}_${Date.now()}`,
+            route: name,
+            kind,
+            status: priv ? 'pending' : initSt,
+            teamStatuses: priv && initSt !== 'pending' ? { [activePlayer.teamId]: initSt } : {},
+            ownerTeamId: priv && kind === 'shiny' ? activePlayer.teamId : undefined,
+            slots: r.players.map((p) => ({
+              playerId: p.id,
+              species: '',
+              nickname: '',
+              level: 5,
+            })),
+          },
+        ],
+      };
+    });
     setCustomRoute('');
     if (kind === 'shiny') {
       setFeedback(`✨ Añadido hueco "${name}" (Comodín: no gasta ruta ni tiene muerte en cadena).`);
@@ -914,7 +973,28 @@ export function LockeTrackerTab({
   const handleRenderHof = async () => {
     setHofBusy(true);
     try {
-      const url = await renderHallOfFamePng(activeRun, hofTitle || activeRun.name);
+      let runToRender = activeRun;
+      if (roomCode && serverOnline && isPrivateMode && hofRevealAll) {
+        const resp = await fetch(`/api/coop/${encodeURIComponent(roomCode)}?revealAll=1`);
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data?.run) runToRender = data.run;
+        }
+      } else if (isPrivateMode && !hofRevealAll) {
+        // Keep rivals hidden if user generates a mid-run personal preview!
+        runToRender = {
+          ...activeRun,
+          players: visiblePlayers,
+          encounters: activeRun.encounters
+            .filter((e) => !e.ownerTeamId || e.ownerTeamId === activePlayer.teamId)
+            .map((e) => ({
+              ...e,
+              status: getEncounterStatusForTeam(activeRun, e, activePlayer.teamId),
+              slots: e.slots.filter((s) => visiblePlayers.some((vp) => vp.id === s.playerId)),
+            })),
+        };
+      }
+      const url = await renderHallOfFamePng(runToRender, hofTitle || activeRun.name);
       setHofPngUrl(url);
     } catch (e) {
       setFeedback(e instanceof Error ? e.message : 'Error generando tarjeta Salón de la Fama');
@@ -926,7 +1006,28 @@ export function LockeTrackerTab({
   const handleRenderMemorial = async () => {
     setHofBusy(true);
     try {
-      const url = await renderFallenMemorialPng(activeRun);
+      let runToRender = activeRun;
+      if (roomCode && serverOnline && isPrivateMode && hofRevealAll) {
+        const resp = await fetch(`/api/coop/${encodeURIComponent(roomCode)}?revealAll=1`);
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data?.run) runToRender = data.run;
+        }
+      } else if (isPrivateMode && !hofRevealAll) {
+        runToRender = {
+          ...activeRun,
+          players: visiblePlayers,
+          encounters: activeRun.encounters
+            .filter((e) => !e.ownerTeamId || e.ownerTeamId === activePlayer.teamId)
+            .map((e) => ({
+              ...e,
+              status: getEncounterStatusForTeam(activeRun, e, activePlayer.teamId),
+              deathNote: getDeathNoteForTeam(activeRun, e, activePlayer.teamId),
+              slots: e.slots.filter((s) => visiblePlayers.some((vp) => vp.id === s.playerId)),
+            })),
+        };
+      }
+      const url = await renderFallenMemorialPng(runToRender);
       setMemorialPngUrl(url);
     } catch (e) {
       setFeedback(e instanceof Error ? e.message : 'Error generando Memorial de Caídos');
@@ -1650,36 +1751,44 @@ export function LockeTrackerTab({
                   )}
                 </div>
 
-                {/* Per-player seeds & direct join links */}
+                {/* Per-player seeds & direct join links (rival seeds masked in Dualocke / SoulDual!) */}
                 <div className="pt-2 border-t border-violet-500/20 flex flex-wrap gap-1.5">
-                  {activeRun.players.map((pl) => (
-                    <div
-                      key={pl.id}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/80 px-2 py-1 text-[11px]"
-                    >
-                      <span style={{ color: pl.color }} className="font-bold">
-                        {pl.name}
-                        {activeRun.mode === 'souldual_teams' ? ` (${pl.teamName})` : ''}:
-                      </span>
-                      <span className="font-mono text-slate-300">{pl.playerSeed || activeRun.seed}</span>
-                      <button
-                        type="button"
-                        onClick={() => onApplyPlayerSeed(pl.playerSeed || activeRun.seed)}
-                        className="rounded bg-violet-500/20 hover:bg-violet-500/35 px-1.5 py-0.5 text-[10px] font-bold text-violet-200"
-                        title="Aplicar esta semilla en el Randomizer"
+                  {activeRun.players.map((pl) => {
+                    const isVisiblePl = visiblePlayers.some((vp) => vp.id === pl.id);
+                    const seedHidden = isPrivateMode && !isVisiblePl;
+                    return (
+                      <div
+                        key={pl.id}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/80 px-2 py-1 text-[11px]"
                       >
-                        Usar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => copyPlayerInviteLink(pl.name, pl.playerSeed)}
-                        className="inline-flex items-center gap-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/35 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200"
-                        title="Copiar link directo con mismas reglas + semilla individual"
-                      >
-                        <Copy className="h-2.5 w-2.5" /> Link
-                      </button>
-                    </div>
-                  ))}
+                        <span style={{ color: pl.color }} className="font-bold">
+                          {pl.name}
+                          {activeRun.mode === 'souldual_teams' ? ` (${pl.teamName})` : ''}:
+                        </span>
+                        <span className="font-mono text-slate-300">
+                          {seedHidden ? '🔒 Privado' : pl.playerSeed || activeRun.seed}
+                        </span>
+                        {!seedHidden && (
+                          <button
+                            type="button"
+                            onClick={() => onApplyPlayerSeed(pl.playerSeed || activeRun.seed)}
+                            className="rounded bg-violet-500/20 hover:bg-violet-500/35 px-1.5 py-0.5 text-[10px] font-bold text-violet-200"
+                            title="Aplicar esta semilla en el Randomizer"
+                          >
+                            Usar
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => copyPlayerInviteLink(pl.name, seedHidden ? undefined : pl.playerSeed)}
+                          className="inline-flex items-center gap-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/35 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200"
+                          title="Copiar link directo a la sala para este jugador"
+                        >
+                          <Copy className="h-2.5 w-2.5" /> Link
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -1726,52 +1835,51 @@ export function LockeTrackerTab({
               </div>
             </div>
 
-            {/* Active Player Selector + SoulDual 2v2 Anti-Spy Private Channel Toggle */}
+            {/* Active Player Selector + Automatic Dualocke / SoulDual 2v2 Anti-Spoiler Privacy Bar */}
             {activeRun.players.length > 1 && (
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-slate-400 font-bold flex items-center gap-1">
-                    <Users className="h-3.5 w-3.5" /> Jugador activo:
+                    <Users className="h-3.5 w-3.5" />{' '}
+                    {isPrivateMode && roomCode ? 'Tu vista privada:' : 'Jugador activo:'}
                   </span>
-                  {activeRun.players.map((p, idx) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedPlayerIdx(idx);
-                        setMyCoopName(p.name);
-                      }}
-                      style={{
-                        borderColor: selectedPlayerIdx === idx ? p.color : undefined,
-                      }}
-                      className={`rounded-lg border px-2.5 py-1 font-bold ${
-                        selectedPlayerIdx === idx
-                          ? 'bg-slate-800 text-white'
-                          : 'border-slate-800 bg-slate-950 text-slate-400'
-                      }`}
-                    >
-                      ● {p.name}
-                      {activeRun.mode === 'souldual_teams' ? ` (${p.teamName})` : ''}
-                    </button>
-                  ))}
+                  {(isPrivateMode && roomCode ? visiblePlayers : activeRun.players).map((p) => {
+                    const idx = activeRun.players.findIndex((ap) => ap.id === p.id);
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          if (idx >= 0) {
+                            setSelectedPlayerIdx(idx);
+                            setMyCoopName(p.name);
+                          }
+                        }}
+                        style={{
+                          borderColor: selectedPlayerIdx === idx ? p.color : undefined,
+                        }}
+                        className={`rounded-lg border px-2.5 py-1 font-bold ${
+                          selectedPlayerIdx === idx
+                            ? 'bg-slate-800 text-white'
+                            : 'border-slate-800 bg-slate-950 text-slate-400'
+                        }`}
+                      >
+                        ● {p.name}
+                        {activeRun.mode === 'souldual_teams' ? ` (${p.teamName})` : ''}
+                      </button>
+                    );
+                  })}
                 </div>
 
-                {activeRun.mode === 'souldual_teams' && (
-                  <button
-                    type="button"
-                    onClick={() => setPrivateTeamView((v) => !v)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold ${
-                      privateTeamView
-                        ? 'border-fuchsia-400 bg-fuchsia-500/20 text-fuchsia-200'
-                        : 'border-slate-700 bg-slate-950 text-slate-300'
-                    }`}
-                    title="Oculta el equipo del rival antes del Dual dentro del mismo servidor central"
-                  >
-                    {privateTeamView ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                {isPrivateMode && (
+                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-fuchsia-400/50 bg-fuchsia-500/15 px-2.5 py-1 text-[11px] font-bold text-fuchsia-200">
+                    <EyeOff className="h-3.5 w-3.5 shrink-0" />
                     <span>
-                      {privateTeamView ? `Canal Privado: Solo ${activePlayer.teamName}` : 'Vista Global (Ambos Equipos)'}
+                      {activeRun.mode === 'dual'
+                        ? '🔒 Sorpresa Dualocke: solo ves tu equipo, capturas y caídos'
+                        : `🔒 Canal Privado ${activePlayer.teamName}: equipo rival oculto hasta el Dual`}
                     </span>
-                  </button>
+                  </div>
                 )}
               </div>
             )}
@@ -1850,19 +1958,22 @@ export function LockeTrackerTab({
               {visibleEncounters.map((enc) => {
                 const isShiny = isShinyEncounter(enc.route, enc.kind);
                 const isEvent = isEventEncounter(enc.route, enc.kind);
+                const effStatus = getEncounterStatusForTeam(activeRun, enc, activePlayer.teamId);
+                const effDeathNote = getDeathNoteForTeam(activeRun, enc, activePlayer.teamId);
+                const visibleIdSet = new Set(visiblePlayers.map((p) => p.id));
                 const anyOverCap =
                   currentCap &&
-                  enc.status === 'team' &&
-                  enc.slots.some((s) => s.species.trim() && s.level > currentCap.cap);
+                  effStatus === 'team' &&
+                  enc.slots.some((s) => visibleIdSet.has(s.playerId) && s.species.trim() && s.level > currentCap.cap);
                 return (
                   <div
                     key={enc.id}
                     className={`rounded-xl border p-3 space-y-2 ${
                       anyOverCap
                         ? 'border-rose-500/60 bg-rose-950/25'
-                        : enc.status === 'dead'
+                        : effStatus === 'dead'
                           ? 'border-rose-900/50 bg-slate-950/50 opacity-80'
-                          : enc.status === 'missed'
+                          : effStatus === 'missed'
                             ? 'border-amber-500/30 bg-slate-950/45 opacity-75'
                             : isShiny
                               ? 'border-yellow-400/55 bg-yellow-950/20'
@@ -1873,8 +1984,8 @@ export function LockeTrackerTab({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        {enc.status === 'team' && <CheckCircle2 className="h-4 w-4 text-emerald-400" />}
-                        {enc.status === 'dead' && <Skull className="h-4 w-4 text-rose-400" />}
+                        {effStatus === 'team' && <CheckCircle2 className="h-4 w-4 text-emerald-400" />}
+                        {effStatus === 'dead' && <Skull className="h-4 w-4 text-rose-400" />}
                         <span className="text-xs font-extrabold text-white">{enc.route}</span>
                         {isShiny ? (
                           <span className="text-[10px] rounded-full bg-yellow-400/20 border border-yellow-400/50 px-2 py-0.5 text-yellow-200 font-bold">
@@ -1889,12 +2000,12 @@ export function LockeTrackerTab({
                             🌿 Ruta
                           </span>
                         )}
-                        {activeRun.players.length > 1 && !isShiny && (
+                        {hasSoulLinkFeatures && visiblePlayers.length > 1 && !isShiny && (
                           <span className="text-[10px] rounded-full bg-fuchsia-500/15 border border-fuchsia-500/30 px-2 py-0.5 text-fuchsia-200 font-bold">
-                            🔗 Vínculo {activeRun.players.length}P
+                            🔗 Vínculo {visiblePlayers.length}P
                           </span>
                         )}
-                        {enc.status === 'missed' && (
+                        {effStatus === 'missed' && (
                           <span className="text-[10px] rounded-full bg-amber-500/15 border border-amber-500/35 px-2 py-0.5 text-amber-200 font-semibold">
                             ❌ Ruta perdida (sin Pokémon)
                           </span>
@@ -1902,7 +2013,7 @@ export function LockeTrackerTab({
                       </div>
 
                       <div className="flex items-center gap-1.5">
-                        {enc.status === 'pending' && !isShiny && (
+                        {effStatus === 'pending' && !isShiny && (
                           <button
                             type="button"
                             onClick={() =>
@@ -1917,7 +2028,7 @@ export function LockeTrackerTab({
                             ❌ Falló
                           </button>
                         )}
-                        {activeRun.players.length > 1 && enc.status === 'pending' && (
+                        {hasSoulLinkFeatures && visiblePlayers.length > 1 && effStatus === 'pending' && (
                           <button
                             type="button"
                             onClick={() => startRouteCatchCheckin(enc)}
@@ -1928,11 +2039,11 @@ export function LockeTrackerTab({
                           </button>
                         )}
                         <select
-                          value={enc.status}
+                          value={effStatus}
                           onChange={(e) =>
                             updateEncounter(enc.id, { status: e.target.value as EncounterStatus })
                           }
-                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold outline-none ${STATUS_META[enc.status].color}`}
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold outline-none ${STATUS_META[effStatus].color}`}
                         >
                           {(Object.keys(STATUS_META) as EncounterStatus[]).map((k) => (
                             <option key={k} value={k} className="bg-slate-950 text-slate-100">
@@ -1943,7 +2054,7 @@ export function LockeTrackerTab({
                       </div>
                     </div>
 
-                    {/* Per-player linked slots (scoped to own team when Private View is ON in SoulDual 2v2!) */}
+                    {/* Per-player linked slots (scoped strictly to you in Dualocke and to your team in SoulDual 2v2!) */}
                     <div
                       className={`grid gap-2 ${
                         visiblePlayers.length === 1
@@ -1960,8 +2071,8 @@ export function LockeTrackerTab({
                           nickname: '',
                           level: 5,
                         };
-                        const slotOverCap = currentCap && enc.status === 'team' && slot.level > currentCap.cap;
                         const slotStatus = getSlotStatus(activeRun, enc, pl.id);
+                        const slotOverCap = currentCap && slotStatus === 'team' && slot.level > currentCap.cap;
                         return (
                           <div
                             key={pl.id}
@@ -2049,8 +2160,8 @@ export function LockeTrackerTab({
                       })}
                     </div>
 
-                    {enc.deathNote && (
-                      <div className="text-[11px] text-rose-300 italic pl-1">💀 {enc.deathNote}</div>
+                    {effDeathNote && (
+                      <div className="text-[11px] text-rose-300 italic pl-1">💀 {effDeathNote}</div>
                     )}
                   </div>
                 );
@@ -2100,24 +2211,27 @@ export function LockeTrackerTab({
            ============================================================ */}
         {subTab === 'coverage' && (
           <div className="space-y-3">
-            {activeRun.players.length > 1 && (
+            {visiblePlayers.length > 1 && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="text-slate-400 font-bold">Analizar equipo de:</span>
-                {activeRun.players.map((p, idx) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => setSelectedPlayerIdx(idx)}
-                    style={{ borderColor: selectedPlayerIdx === idx ? p.color : undefined }}
-                    className={`rounded-lg border px-3 py-1.5 font-bold ${
-                      selectedPlayerIdx === idx
-                        ? 'bg-slate-800 text-white'
-                        : 'border-slate-800 bg-slate-950 text-slate-400'
-                    }`}
-                  >
-                    ● {p.name}
-                  </button>
-                ))}
+                {visiblePlayers.map((p) => {
+                  const idx = activeRun.players.findIndex((ap) => ap.id === p.id);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => idx >= 0 && setSelectedPlayerIdx(idx)}
+                      style={{ borderColor: selectedPlayerIdx === idx ? p.color : undefined }}
+                      className={`rounded-lg border px-3 py-1.5 font-bold ${
+                        selectedPlayerIdx === idx
+                          ? 'bg-slate-800 text-white'
+                          : 'border-slate-800 bg-slate-950 text-slate-400'
+                      }`}
+                    >
+                      ● {p.name}
+                    </button>
+                  );
+                })}
               </div>
             )}
             <TeamCoveragePanel
@@ -2343,9 +2457,35 @@ export function LockeTrackerTab({
           <div className="space-y-4">
             <InfoCallout>
               Genera una <strong>Tarjeta del Salón de la Fama en PNG HD (1600px)</strong> adaptada automáticamente a tu modalidad:
-              <strong> Solo (1P)</strong>, <strong>Dualocke (2P con parejas vinculadas + marcador de Duals + MVP)</strong> o{' '}
-              <strong>TriSoulLink / Squad (3–4P)</strong>. Lista para mandar por WhatsApp o Discord.
+              <strong> Solo (1P)</strong>, <strong>Dualocke (2P con marcador de Duals + MVP)</strong> o{' '}
+              <strong>SoulLink / SoulDual (2–4P)</strong>. Lista para mandar por WhatsApp o Discord.
             </InfoCallout>
+
+            {isPrivateMode && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-fuchsia-500/35 bg-fuchsia-500/10 px-3.5 py-2.5 text-xs">
+                <span className="text-fuchsia-100">
+                  {hofRevealAll
+                    ? '🔓 Modo Fin de Partida activo: la tarjeta final incluirá a TODOS los jugadores/equipos.'
+                    : '🔒 Privacidad Dual activa: mientras juegan, la vista previa solo muestra tu equipo para no spoilear al rival.'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setHofRevealAll((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[11px] font-bold ${
+                    hofRevealAll
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-100'
+                      : 'border-fuchsia-400 bg-fuchsia-500/20 text-fuchsia-100 hover:bg-fuchsia-500/30'
+                  }`}
+                >
+                  {hofRevealAll ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  <span>
+                    {hofRevealAll
+                      ? 'Volver a ocultar rivales'
+                      : 'Fin de partida: Revelar todos para Tarjeta Final'}
+                  </span>
+                </button>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-end gap-2.5">
               <div className="flex-1 min-w-[200px]">

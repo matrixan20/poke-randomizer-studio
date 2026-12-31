@@ -139,8 +139,13 @@ export function SessionLobbyPanel({
   const packsList = activeRoom ? Object.values(activeRoom.packs || {}) : [];
   const matchedMyPack =
     activeRoom && myPlayerName
-      ? packsList.find((p) => p.playerName.toLowerCase() === myPlayerName.toLowerCase()) || null
+      ? packsList.find((p) => p.playerName.toLowerCase() === myPlayerName.toLowerCase() && Boolean(p.romUrl)) || null
       : null;
+  const isPrivateDualRoom =
+    activeRoom?.run.mode === 'dual' || activeRoom?.run.mode === 'souldual_teams';
+  const myPlayerObj = activeRoom && myPlayerName
+    ? activeRoom.run.players.find((p) => p.name.toLowerCase() === myPlayerName.toLowerCase()) || null
+    : null;
 
   const hasLayeredFs3dsPack = packsList.some((p) => /_LayeredFS\.zip$/i.test(p.romFileName || ''));
   const needsSelfName =
@@ -706,12 +711,30 @@ export function SessionLobbyPanel({
             </div>
           )}
 
+          {/* Privacy notice in Dualocke / SoulDual 2v2 */}
+          {isPrivateDualRoom && (
+            <div className="rounded-lg border border-fuchsia-500/35 bg-fuchsia-500/10 px-3 py-2 text-[11px] text-fuchsia-100 flex items-start gap-2">
+              <Shield className="h-4 w-4 text-fuchsia-300 shrink-0 mt-0.5" />
+              <div>
+                <strong>🔒 Privacidad Dual activa (sorpresa de combate):</strong>{' '}
+                {activeRoom.run.mode === 'souldual_teams'
+                  ? 'Cada pareja solo ve su propio equipo, caídos, Guía y .txt; el equipo rival permanece oculto hasta el Dual.'
+                  : 'Cada jugador solo ve su propia ROM/Guía/.txt, su equipo en vivo y sus caídos; el rival permanece 100% secreto.'}
+              </div>
+            </div>
+          )}
+
           {/* Player Cards: Invite Links + Individual Pack Downloads */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {activeRoom.run.players.map((p) => {
               const pack = activeRoom.packs?.[p.id];
               const inviteUrl = `${shareOrigin}/?room=${encodeURIComponent(activeRoom.code)}&player=${encodeURIComponent(p.name)}`;
               const isMe = myPlayerName.toLowerCase() === p.name.toLowerCase();
+              const isSameTeam =
+                !isPrivateDualRoom ||
+                isMe ||
+                (activeRoom.run.mode === 'souldual_teams' && myPlayerObj && p.teamId === myPlayerObj.teamId);
+              const isRivalRedacted = Boolean(isPrivateDualRoom && !isSameTeam);
               return (
                 <div
                   key={p.id}
@@ -733,7 +756,7 @@ export function SessionLobbyPanel({
                       )}
                     </div>
                     <div className="flex items-center gap-1">
-                      {!isMe && (
+                      {!isMe && (!isPrivateDualRoom || !myPlayerObj) && (
                         <button
                           type="button"
                           onClick={() => setMyPlayerName(p.name)}
@@ -755,37 +778,44 @@ export function SessionLobbyPanel({
                   </div>
 
                   <div className="text-[10px] font-mono text-slate-400 truncate">
-                    Seed: {p.playerSeed || activeRoom.run.seed}
+                    Seed: {isRivalRedacted ? '🔒 Privado (rival)' : p.playerSeed || activeRoom.run.seed}
                   </div>
 
                   {pack ? (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      <a
-                        href={pack.romUrl}
-                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 hover:bg-emerald-500/30 px-2.5 py-1 text-[11px] font-bold text-emerald-200"
-                      >
-                        <Download className="h-3 w-3" />
-                        {/_LayeredFS\.zip$/i.test(pack.romFileName) ? 'Mod 3DS' : 'ROM'} ({(pack.sizeBytes / 1024 / 1024).toFixed(0)} MB)
-                      </a>
-                      {pack.guideUrl && (
+                    pack.romUrl && !isRivalRedacted ? (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
                         <a
-                          href={pack.guideUrl}
-                          className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 px-2 py-1 text-[11px] font-bold text-sky-200"
+                          href={pack.romUrl}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 hover:bg-emerald-500/30 px-2.5 py-1 text-[11px] font-bold text-emerald-200"
                         >
-                          <BookOpen className="h-3 w-3" />
-                          Guía
+                          <Download className="h-3 w-3" />
+                          {/_LayeredFS\.zip$/i.test(pack.romFileName) ? 'Mod 3DS' : 'ROM'} ({(pack.sizeBytes / 1024 / 1024).toFixed(0)} MB)
                         </a>
-                      )}
-                      {pack.logUrl && (
-                        <a
-                          href={pack.logUrl}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 px-2 py-1 text-[11px] font-bold text-slate-300"
-                        >
-                          <FileText className="h-3 w-3" />
-                          .txt
-                        </a>
-                      )}
-                    </div>
+                        {pack.guideUrl && (
+                          <a
+                            href={pack.guideUrl}
+                            className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 px-2 py-1 text-[11px] font-bold text-sky-200"
+                          >
+                            <BookOpen className="h-3 w-3" />
+                            Guía
+                          </a>
+                        )}
+                        {pack.logUrl && (
+                          <a
+                            href={pack.logUrl}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 px-2 py-1 text-[11px] font-bold text-slate-300"
+                          >
+                            <FileText className="h-3 w-3" />
+                            .txt
+                          </a>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-fuchsia-300/90 inline-flex items-center gap-1 pt-0.5 font-semibold">
+                        <Shield className="h-3 w-3 shrink-0" />
+                        <span>Pack listo · 🔒 Solo visible para {p.name}</span>
+                      </div>
+                    )
                   ) : (
                     <div className="text-[11px] text-slate-500 inline-flex items-center gap-1">
                       <Dices className="h-3 w-3" />

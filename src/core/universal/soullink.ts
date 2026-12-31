@@ -33,6 +33,10 @@ export interface LinkedRouteEncounter {
   status: EncounterStatus;
   /** Per-team status override for 2v2 SoulDual / FFA Dual so Team A dying does NOT kill Team B! */
   teamStatuses?: Record<string, EncounterStatus>;
+  /** Per-team death notes so rival teams/players NEVER see each other's fallen Pokémon! */
+  deathNotesByTeam?: Record<string, string>;
+  /** Optional owner team scope (for private Shiny wildcards / Auto-Sync overflow routes in Dual / SoulDual). */
+  ownerTeamId?: string;
   slots: LinkedMonSlot[];
   deathNote?: string;
 }
@@ -363,12 +367,13 @@ export function syncLivePartyIntoRun(
         if (mon.ability) sl.ability = mon.ability;
         if (mon.shiny) sl.shiny = true;
       } else {
+        const isPrivateMode = run.mode === 'souldual_teams' || run.mode === 'dual';
         nextEncs.push({
           id: `sav_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           route: `Auto-Sync (${gameLabel.split('—')[0].trim()})`,
-          status: run.mode === 'souldual_teams' || run.mode === 'dual' ? 'pending' : 'team',
-          teamStatuses:
-            run.mode === 'souldual_teams' || run.mode === 'dual' ? { [player.teamId]: 'team' } : {},
+          status: isPrivateMode ? 'pending' : 'team',
+          teamStatuses: isPrivateMode ? { [player.teamId]: 'team' } : {},
+          ownerTeamId: isPrivateMode ? player.teamId : undefined,
           slots: run.players.map((p) =>
             p.id === targetPlayerId
               ? {
@@ -541,13 +546,240 @@ export function syncPresetRoutesIntoRun(run: SoulLinkRun): { run: SoulLinkRun; a
 }
 
 /**
+ * Returns true when rivals must NOT see each other's team, captures, or deaths (Dualocke FFA & SoulDual 2v2).
+ */
+export function isCompetitivePrivateMode(mode: RunMode): boolean {
+  return mode === 'dual' || mode === 'souldual_teams';
+}
+
+/**
+ * Returns the set of player IDs that `viewerPlayerId` is allowed to see in this run.
+ * - `solo` / `soullink` / `revealAll=true`: all players.
+ * - `dual` (FFA): ONLY `viewerPlayerId`.
+ * - `souldual_teams` (2v2): ONLY players on the same team (`teamA` or `teamB`) as `viewerPlayerId`.
+ * - Unclaimed viewer (`viewerPlayerId == null`) in private mode: empty set (zero spoilers before joining!).
+ */
+export function getVisiblePlayerIds(
+  run: SoulLinkRun,
+  viewerPlayerId?: string | null,
+  revealAll = false
+): Set<string> {
+  if (revealAll || !isCompetitivePrivateMode(run.mode)) {
+    return new Set(run.players.map((p) => p.id));
+  }
+  if (!viewerPlayerId) return new Set();
+  const viewer = run.players.find((p) => p.id === viewerPlayerId);
+  if (!viewer) return new Set();
+  if (run.mode === 'dual') return new Set([viewer.id]);
+  return new Set(run.players.filter((p) => p.teamId === viewer.teamId).map((p) => p.id));
+}
+
+/**
+ * Returns the effective status of a route for a specific team/player scope without leaking rival statuses.
+ */
+export function getEncounterStatusForTeam(
+  run: SoulLinkRun,
+  enc: LinkedRouteEncounter,
+  teamId: string
+): EncounterStatus {
+  if (isCompetitivePrivateMode(run.mode)) {
+    return enc.teamStatuses?.[teamId] || 'pending';
+  }
+  if (enc.teamStatuses && enc.teamStatuses[teamId]) {
+    return enc.teamStatuses[teamId];
+  }
+  return enc.status;
+}
+
+/**
+ * Returns the death note visible to a specific team/player scope without leaking rival deaths.
+ */
+export function getDeathNoteForTeam(
+  run: SoulLinkRun,
+  enc: LinkedRouteEncounter,
+  teamId: string
+): string | undefined {
+  if (isCompetitivePrivateMode(run.mode)) {
+    return enc.deathNotesByTeam?.[teamId] || undefined;
+  }
+  return enc.deathNotesByTeam?.[teamId] || enc.deathNote || undefined;
+}
+
+/**
+ * Produces a privacy-redacted copy of `run` for `viewerPlayerId` so rival teams' Pokémon,
+ * dead mons, death notes, statuses, and private Shiny wildcards are NEVER leaked over the wire.
+ */
+export function redactRunForViewer(
+  run: SoulLinkRun,
+  viewerPlayerId?: string | null,
+  revealAll = false
+): SoulLinkRun {
+  if (revealAll || !isCompetitivePrivateMode(run.mode)) return run;
+  const visibleIds = getVisiblePlayerIds(run, viewerPlayerId, false);
+  const viewer = viewerPlayerId ? run.players.find((p) => p.id === viewerPlayerId) : null;
+  const viewerTeamId = viewer?.teamId || null;
+
+  const players = run.players.map((p) =>
+    visibleIds.has(p.id)
+      ? p
+      : {
+          ...p,
+          playerSeed: run.distinctSeeds ? '🔒 Privado' : p.playerSeed,
+        }
+  );
+
+  const encounters: LinkedRouteEncounter[] = [];
+  for (const enc of run.encounters) {
+    // Hide private rival-owned cards (e.g. rival Shiny wildcards / Auto-Sync overflow routes)
+    if (enc.ownerTeamId && enc.ownerTeamId !== viewerTeamId) {
+      continue;
+    }
+    const ownStatus: EncounterStatus = viewerTeamId
+      ? getEncounterStatusForTeam(run, enc, viewerTeamId)
+      : 'pending';
+    const ownNote = viewerTeamId ? getDeathNoteForTeam(run, enc, viewerTeamId) : undefined;
+    encounters.push({
+      ...enc,
+      status: ownStatus,
+      teamStatuses: viewerTeamId && enc.teamStatuses?.[viewerTeamId]
+        ? { [viewerTeamId]: enc.teamStatuses[viewerTeamId] }
+        : {},
+      deathNotesByTeam: viewerTeamId && ownNote ? { [viewerTeamId]: ownNote } : {},
+      deathNote: undefined,
+      slots: enc.slots.map((sl) =>
+        visibleIds.has(sl.playerId)
+          ? sl
+          : { playerId: sl.playerId, species: '', nickname: '', level: 5 }
+      ),
+    });
+  }
+
+  return {
+    ...run,
+    players,
+    encounters,
+  };
+}
+
+/**
+ * Safely merges a scoped client state update into the server's authoritative `existingRun`
+ * so a player in Dualocke / SoulDual 2v2 NEVER overwrites or erases rival teams' hidden data!
+ */
+export function mergeScopedRunUpdate(
+  existingRun: SoulLinkRun,
+  incomingRun: SoulLinkRun,
+  actorPlayerId?: string | null
+): SoulLinkRun {
+  if (!isCompetitivePrivateMode(existingRun.mode) || !actorPlayerId) {
+    return incomingRun;
+  }
+  const actor = existingRun.players.find((p) => p.id === actorPlayerId);
+  if (!actor) return existingRun;
+
+  const actorVisibleIds = getVisiblePlayerIds(existingRun, actor.id, false);
+  const actorTeamId = actor.teamId;
+
+  const incomingById = new Map<string, LinkedRouteEncounter>();
+  for (const inc of incomingRun.encounters) {
+    incomingById.set(inc.id, inc);
+  }
+
+  const mergedEncounters: LinkedRouteEncounter[] = [];
+  const seenIds = new Set<string>();
+
+  for (const ex of existingRun.encounters) {
+    seenIds.add(ex.id);
+    // Rival-owned private encounter: keep completely untouched!
+    if (ex.ownerTeamId && ex.ownerTeamId !== actorTeamId) {
+      mergedEncounters.push(ex);
+      continue;
+    }
+    const inc = incomingById.get(ex.id);
+    if (!inc) {
+      // Keep encounter unless it was owned privately by actor and actor deleted it
+      if (ex.ownerTeamId === actorTeamId) continue;
+      mergedEncounters.push(ex);
+      continue;
+    }
+    const nextTeamStatuses: Record<string, EncounterStatus> = { ...(ex.teamStatuses || {}) };
+    const incStatus = inc.teamStatuses?.[actorTeamId] || inc.status;
+    if (incStatus) nextTeamStatuses[actorTeamId] = incStatus;
+
+    const nextDeathNotes: Record<string, string> = { ...(ex.deathNotesByTeam || {}) };
+    const incNote = inc.deathNotesByTeam?.[actorTeamId] || inc.deathNote;
+    if (incNote) nextDeathNotes[actorTeamId] = incNote;
+    else delete nextDeathNotes[actorTeamId];
+
+    const incSlotsByPid = new Map(inc.slots.map((s) => [s.playerId, s]));
+    const mergedSlots = ex.slots.map((sl) =>
+      actorVisibleIds.has(sl.playerId) ? incSlotsByPid.get(sl.playerId) || sl : sl
+    );
+
+    mergedEncounters.push({
+      ...ex,
+      route: inc.route || ex.route,
+      kind: inc.kind ?? ex.kind,
+      teamStatuses: nextTeamStatuses,
+      deathNotesByTeam: nextDeathNotes,
+      slots: mergedSlots,
+    });
+  }
+
+  // Append any new routes/events/shiny wildcards added by actor
+  for (const inc of incomingRun.encounters) {
+    if (seenIds.has(inc.id)) continue;
+    const isPrivateCard = Boolean(inc.ownerTeamId) || isShinyEncounter(inc.route, inc.kind);
+    const incStatus = inc.teamStatuses?.[actorTeamId] || inc.status || 'pending';
+    mergedEncounters.push({
+      ...inc,
+      status: 'pending',
+      ownerTeamId: isPrivateCard ? actorTeamId : undefined,
+      teamStatuses: incStatus !== 'pending' ? { [actorTeamId]: incStatus } : {},
+      deathNotesByTeam:
+        inc.deathNotesByTeam?.[actorTeamId] || inc.deathNote
+          ? { [actorTeamId]: (inc.deathNotesByTeam?.[actorTeamId] || inc.deathNote)! }
+          : {},
+      deathNote: undefined,
+      slots: existingRun.players.map((p) => {
+        if (actorVisibleIds.has(p.id)) {
+          const found = inc.slots.find((s) => s.playerId === p.id);
+          if (found) return found;
+        }
+        return { playerId: p.id, species: '', nickname: '', level: 5 };
+      }),
+    });
+  }
+
+  // Preserve real player seeds from existingRun while keeping any shared duels/badges/name updates
+  const mergedPlayers = existingRun.players.map((p) => {
+    const incP = incomingRun.players.find((ip) => ip.id === p.id);
+    if (!incP) return p;
+    return {
+      ...p,
+      name: incP.name || p.name,
+      teamName: incP.teamName || p.teamName,
+      playerSeed: p.playerSeed, // never let redacted '🔒 Privado' overwrite real seed!
+    };
+  });
+
+  return {
+    ...existingRun,
+    name: incomingRun.name || existingRun.name,
+    badgesEarned: incomingRun.badgesEarned ?? existingRun.badgesEarned,
+    duels: Array.isArray(incomingRun.duels) ? incomingRun.duels : existingRun.duels,
+    players: mergedPlayers,
+    encounters: mergedEncounters,
+  };
+}
+
+/**
  * Returns the effective status of a specific player's slot on a route
  * (supports independent Team A / Team B statuses in 2v2 SoulDual and per-player statuses in FFA Dual!).
  */
 export function getSlotStatus(run: SoulLinkRun, enc: LinkedRouteEncounter, playerId: string): EncounterStatus {
   const player = run.players.find((p) => p.id === playerId);
-  if (player && enc.teamStatuses && enc.teamStatuses[player.teamId]) {
-    return enc.teamStatuses[player.teamId];
+  if (player) {
+    return getEncounterStatusForTeam(run, enc, player.teamId);
   }
   return enc.status;
 }
@@ -566,6 +798,7 @@ export function applyChainDeath(
 ): SoulLinkRun {
   const fallenPlayer = run.players.find((p) => p.id === fallenPlayerId);
   if (!fallenPlayer) return run;
+  const privateMode = isCompetitivePrivateMode(run.mode);
 
   return {
     ...run,
@@ -597,15 +830,20 @@ export function applyChainDeath(
       const nextTeamStatuses: Record<string, EncounterStatus> = { ...(enc.teamStatuses || {}) };
       nextTeamStatuses[fallenPlayer.teamId] = 'dead';
 
+      const nextDeathNotesByTeam: Record<string, string> = { ...(enc.deathNotesByTeam || {}) };
+      const prevTeamNote = nextDeathNotesByTeam[fallenPlayer.teamId];
+      nextDeathNotesByTeam[fallenPlayer.teamId] = prevTeamNote ? `${prevTeamNote} | ${note}` : note;
+
       // Check if ALL distinct teams on this route are now dead
       const distinctTeams = Array.from(new Set(run.players.map((p) => p.teamId)));
       const allTeamsDead = distinctTeams.every((tid) => nextTeamStatuses[tid] === 'dead');
 
       return {
         ...enc,
-        status: run.mode === 'soullink' || run.mode === 'solo' || allTeamsDead ? 'dead' : enc.status,
+        status: !privateMode || allTeamsDead ? 'dead' : enc.status,
         teamStatuses: nextTeamStatuses,
-        deathNote: enc.deathNote ? `${enc.deathNote} | ${note}` : note,
+        deathNotesByTeam: nextDeathNotesByTeam,
+        deathNote: privateMode ? undefined : enc.deathNote ? `${enc.deathNote} | ${note}` : note,
       };
     }),
   };

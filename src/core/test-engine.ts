@@ -27,9 +27,13 @@ import {
   createSoulLinkRun,
   derivePlayerSeed,
   detectDupesInRun,
+  getDeathNoteForTeam,
+  getEncounterStatusForTeam,
   getSlotStatus,
+  mergeScopedRunUpdate,
   migrateLegacyRun,
   parseShowdownBattleLog,
+  redactRunForViewer,
   shuffleSoulDualTeams,
   syncLivePartyIntoRun,
 } from './universal/soullink';
@@ -747,10 +751,61 @@ function testPokeInfoAndSoulDual2v2() {
   const afterTeamADeath = applyChainDeath(run2v2, run2v2.encounters[0].id, 'p1', 'Ruta 205');
   assert.equal(getSlotStatus(afterTeamADeath, afterTeamADeath.encounters[0], 'p1'), 'dead');
   assert.equal(getSlotStatus(afterTeamADeath, afterTeamADeath.encounters[0], 'p2'), 'dead');
-  assert.equal(getSlotStatus(afterTeamADeath, afterTeamADeath.encounters[0], 'p3'), 'team', 'Rival team must stay alive!');
-  assert.equal(getSlotStatus(afterTeamADeath, afterTeamADeath.encounters[0], 'p4'), 'team', 'Rival team must stay alive!');
+  assert.equal(getSlotStatus(afterTeamADeath, afterTeamADeath.encounters[0], 'p3'), 'pending', 'Rival team must stay untouched in independent teamStatuses!');
+  assert.equal(getSlotStatus(afterTeamADeath, afterTeamADeath.encounters[0], 'p4'), 'pending', 'Rival team must stay untouched!');
+  assert.ok(getDeathNoteForTeam(afterTeamADeath, afterTeamADeath.encounters[0], 'teamA')?.includes('Garchomp'));
+  assert.equal(getDeathNoteForTeam(afterTeamADeath, afterTeamADeath.encounters[0], 'teamB'), undefined, 'Team B must NEVER see Team A death notes!');
 
-  console.log('✓ PokeInfo Catch Rate Calculator & SoulDual 2v2 team-scoped Chain Death + Per-Player Seeds passed');
+  // Verify strict Anti-Spoiler Privacy redaction & scoped merge for Dualocke FFA and SoulDual 2v2!
+  const teamBView = redactRunForViewer(afterTeamADeath, 'p3', false);
+  assert.equal(teamBView.encounters[0].slots[0].species, '', 'Team B must NOT see Team A p1 species');
+  assert.equal(teamBView.encounters[0].slots[1].species, '', 'Team B must NOT see Team A p2 species');
+  assert.equal(teamBView.encounters[0].slots[2].species, 'Milotic', 'Team B MUST see own p3 species');
+  assert.equal(teamBView.encounters[0].slots[3].species, 'Scizor', 'Team B MUST see teammate p4 species');
+  assert.equal(teamBView.encounters[0].deathNote, undefined);
+  assert.equal(teamBView.players[0].playerSeed, '🔒 Privado');
+
+  // Verify Team B updating its own slot does NOT erase Team A's hidden species or dead status!
+  teamBView.encounters[0].slots[2].level = 42;
+  teamBView.encounters[0].teamStatuses = { teamB: 'team' };
+  const merged2v2 = mergeScopedRunUpdate(afterTeamADeath, teamBView, 'p3');
+  assert.equal(merged2v2.encounters[0].slots[0].species, 'Garchomp', 'Scoped merge must preserve Team A hidden species');
+  assert.equal(getEncounterStatusForTeam(merged2v2, merged2v2.encounters[0], 'teamA'), 'dead', 'Scoped merge must preserve Team A death');
+  assert.equal(merged2v2.encounters[0].slots[2].level, 42, 'Scoped merge must apply Team B update');
+  assert.equal(getEncounterStatusForTeam(merged2v2, merged2v2.encounters[0], 'teamB'), 'team');
+
+  // Verify Dualocke FFA (2P): p1 and p2 are 100% isolated from each other (captures, deaths, private Shinies)
+  const dualRun = createSoulLinkRun({
+    presetId: 'oras',
+    mode: 'dual',
+    distinctSeeds: true,
+    seed: 'DUAL26',
+    playerNames: ['Jugador 1', 'Jugador 2'],
+  });
+  dualRun.encounters[0].slots[0].species = 'Swampert';
+  dualRun.encounters[0].slots[1].species = 'Blaziken';
+  dualRun.encounters[0].teamStatuses = { p1: 'team', p2: 'team' };
+  dualRun.encounters.push({
+    id: 'shiny_p1',
+    route: '✨ Shiny Comodín (P1)',
+    kind: 'shiny',
+    status: 'pending',
+    teamStatuses: { p1: 'team' },
+    ownerTeamId: 'p1',
+    slots: [
+      { playerId: 'p1', species: 'Ralts', nickname: 'Brillo', level: 8, shiny: true },
+      { playerId: 'p2', species: '', nickname: '', level: 5 },
+    ],
+  });
+  const dualDeadP1 = applyChainDeath(dualRun, dualRun.encounters[0].id, 'p1', 'Gimnasio 2');
+  const p2View = redactRunForViewer(dualDeadP1, 'p2', false);
+  assert.equal(p2View.encounters[0].slots[0].species, '', 'Dualocke P2 must NOT see P1 species');
+  assert.equal(p2View.encounters[0].slots[1].species, 'Blaziken', 'Dualocke P2 MUST see own species');
+  assert.equal(p2View.encounters[0].status, 'team', 'Dualocke P2 route status must stay team (not P1 dead!)');
+  assert.equal(p2View.encounters[0].deathNote, undefined, 'Dualocke P2 must NOT see P1 deathNote');
+  assert.equal(p2View.encounters.some((e) => e.id === 'shiny_p1'), false, 'Dualocke P2 must NOT see P1 private Shiny card');
+
+  console.log('✓ PokeInfo Catch Rate Calculator, Dualocke/SoulDual Privacy Redaction & Scoped Merge passed');
 }
 
 function testV24DamageCalcAndScopedRooms() {
