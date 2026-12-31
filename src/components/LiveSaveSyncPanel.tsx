@@ -167,12 +167,6 @@ export function LiveSaveSyncPanel({
     try {
       const [handle] = await window.showOpenFilePicker({
         multiple: false,
-        types: [
-          {
-            description: 'Partida Pokémon (.sav, .dsv, main)',
-            accept: { 'application/octet-stream': ['.sav', '.dsv'] },
-          },
-        ],
       });
       if (!handle) return;
       stopBrowserWatcher();
@@ -304,7 +298,6 @@ export function LiveSaveSyncPanel({
               Leer .sav ahora
               <input
                 type="file"
-                accept=".sav,.dsv,*"
                 className="hidden"
                 onChange={async (e) => {
                   const f = e.target.files?.[0];

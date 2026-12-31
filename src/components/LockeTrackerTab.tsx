@@ -957,7 +957,6 @@ export function LockeTrackerTab({
               <span>.sav ({activePlayer.name})</span>
               <input
                 type="file"
-                accept=".sav,.dsv,*"
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];

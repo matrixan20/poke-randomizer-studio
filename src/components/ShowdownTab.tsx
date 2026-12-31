@@ -126,7 +126,6 @@ export function ShowdownTab({
               <span>Importar Partida (.sav / .dsv / main)</span>
               <input
                 type="file"
-                accept=".sav,.dsv,*"
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
