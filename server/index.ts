@@ -78,6 +78,7 @@ const patchUploads = new Map<string, { romPath: string; romName: string; created
 // 1-Click Cloudflare Quick Tunnel state (zero account, zero router port forwarding!)
 let tunnelProc: ChildProcess | null = null;
 let publicTunnelUrl: string | null = null;
+let publicTunnelProvider: string | null = null;
 let tunnelLastError: string | null = null;
 
 interface SaveWatcherHandle {
@@ -681,13 +682,14 @@ function stopOnlineTunnel(): void {
     tunnelProc = null;
   }
   publicTunnelUrl = null;
+  publicTunnelProvider = null;
 }
 
-async function verifyTunnelReachable(url: string, attempts = 4, delayMs = 2000): Promise<boolean> {
+async function verifyTunnelReachable(url: string, attempts = 5, delayMs = 2200, timeoutMs = 6000): Promise<boolean> {
   for (let i = 0; i < attempts; i++) {
     try {
       const resp = await fetch(`${url}/api/status`, {
-        signal: AbortSignal.timeout(4500),
+        signal: AbortSignal.timeout(timeoutMs),
         headers: { 'User-Agent': 'PokeRandomizerStudio/2.6' },
       });
       if (resp.ok) return true;
@@ -761,9 +763,20 @@ async function startOnlineTunnel(): Promise<string> {
   stopOnlineTunnel();
   tunnelLastError = null;
 
-  const candidates: { name: string; run: () => Promise<{ proc: ChildProcess; url: string }> }[] = [
+  // Priority order: alert-free & reliable tunnels first (Cloudflare -> localhost.run),
+  // and only fall back to Serveo (which browsers may flag and cuts large downloads) as last resort.
+  const candidates: {
+    name: string;
+    verifyAttempts: number;
+    verifyDelayMs: number;
+    verifyTimeoutMs: number;
+    run: () => Promise<{ proc: ChildProcess; url: string }>;
+  }[] = [
     {
       name: 'Cloudflare',
+      verifyAttempts: 8,
+      verifyDelayMs: 2500,
+      verifyTimeoutMs: 5000,
       run: async () => {
         const bin = await ensureCloudflaredBinary();
         return spawnTunnelProvider(
@@ -776,6 +789,9 @@ async function startOnlineTunnel(): Promise<string> {
     },
     {
       name: 'localhost.run',
+      verifyAttempts: 6,
+      verifyDelayMs: 2500,
+      verifyTimeoutMs: 7000,
       run: () =>
         spawnTunnelProvider(
           'ssh',
@@ -791,11 +807,14 @@ async function startOnlineTunnel(): Promise<string> {
             'nokey@localhost.run',
           ],
           /https:\/\/[a-z0-9.-]+\.lhr\.life/i,
-          16_000
+          18_000
         ),
     },
     {
       name: 'Serveo',
+      verifyAttempts: 4,
+      verifyDelayMs: 2000,
+      verifyTimeoutMs: 5000,
       run: () =>
         spawnTunnelProvider(
           'ssh',
@@ -820,14 +839,21 @@ async function startOnlineTunnel(): Promise<string> {
   for (const cand of candidates) {
     try {
       const { proc, url } = await cand.run();
-      const reachable = await verifyTunnelReachable(url, 4, 2000);
+      const reachable = await verifyTunnelReachable(
+        url,
+        cand.verifyAttempts,
+        cand.verifyDelayMs,
+        cand.verifyTimeoutMs
+      );
       if (reachable) {
         tunnelProc = proc;
         publicTunnelUrl = url;
+        publicTunnelProvider = cand.name;
         proc.on('exit', () => {
           if (tunnelProc === proc) {
             tunnelProc = null;
             publicTunnelUrl = null;
+            publicTunnelProvider = null;
             for (const r of coopRooms.values()) broadcastCoopRoom(r);
           }
         });
@@ -897,6 +923,7 @@ const server = http.createServer(async (req, res) => {
         cloudflaredAvailable: fs.existsSync(CLOUDFLARED_BIN),
         tunnelRunning: Boolean(publicTunnelUrl && tunnelProc && !tunnelProc.killed),
         publicUrl: publicTunnelUrl,
+        tunnelProvider: publicTunnelProvider,
         tunnelLastError,
         activeRoomsCount: coopRooms.size,
         lanUrls: getLanUrls(),
@@ -974,7 +1001,12 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/tunnel/start' && req.method === 'POST') {
       try {
         const url = await startOnlineTunnel();
-        return sendJson(res, 200, { ok: true, publicUrl: url, tunnelRunning: true });
+        return sendJson(res, 200, {
+          ok: true,
+          publicUrl: url,
+          tunnelProvider: publicTunnelProvider,
+          tunnelRunning: true,
+        });
       } catch (err) {
         return sendJson(res, 500, {
           error: err instanceof Error ? err.message : 'No se pudo iniciar el túnel online.',
